@@ -17,7 +17,6 @@ import type { BeforeAgentStartEventResult, ExtensionAPI } from "@earendil-works/
 import {
   getAgentDir,
   SettingsManager,
-  DEFAULT_MAX_BYTES,
   createBashTool,
   createEditTool,
   createFindTool,
@@ -32,7 +31,6 @@ import {
   createGrepToolDefinition,
   createLsToolDefinition,
   createWriteToolDefinition,
-  formatSize,
   type BashOperations,
   type EditOperations,
   type FindOperations,
@@ -40,6 +38,7 @@ import {
   type ReadOperations,
   type WriteOperations,
 } from "@earendil-works/pi-coding-agent";
+import { DEFAULT_MAX_BYTES, formatSize } from "./src/truncate.ts";
 import { Text, type AutocompleteItem } from "@earendil-works/pi-tui";
 
 import { quote, shellWords } from "./src/shell.ts";

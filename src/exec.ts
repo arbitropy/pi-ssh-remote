@@ -10,7 +10,7 @@ import { closeSync, mkdtempSync, openSync, writeSync } from "node:fs";
 import { join, posix } from "node:path";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
-import { formatSize, truncateHead, truncateTail } from "@earendil-works/pi-coding-agent";
+import { formatSize, truncateHead, truncateTail } from "./truncate.ts";
 import { MIN_MODEL_OUTPUT_BYTES } from "./catalog.ts";
 import { quote } from "./shell.ts";
 
@@ -366,22 +366,22 @@ export const missingAsFalse = (error: any): false => {
 
 export interface OutputLimits { readMaxLines: number; readMaxBytes: number; execMaxLines: number; execMaxBytes: number; turnMaxBytes: number }
 
-/** Applies the configured line/byte limits and the shared per-turn budget (`budget.used`) to a tool result. */
+/** Applies the configured line/byte limits and, when `budget` is given, the shared per-turn budget (`budget.used`) to a tool result. Without a budget only the per-call limits apply and nothing is accumulated. */
 export function limitRemoteToolResult(
   result: any,
   kind: "read" | "exec" | "search",
   limits: OutputLimits,
-  budget: { used: number },
+  budget: { used: number } | undefined,
   startLine = 1,
   requestedMaxLines?: number,
 ) {
   const configuredMaxBytes = kind === "exec" ? limits.execMaxBytes : limits.readMaxBytes;
   const configuredMaxLines = kind === "exec" ? limits.execMaxLines : limits.readMaxLines;
   const maxLines = Math.min(configuredMaxLines, requestedMaxLines ?? configuredMaxLines);
-  const remaining = Math.max(0, limits.turnMaxBytes - budget.used);
+  const remaining = budget ? Math.max(0, limits.turnMaxBytes - budget.used) : Infinity;
   if (remaining < MIN_MODEL_OUTPUT_BYTES) {
     const text = `[Remote tool output omitted because this turn has used its ${formatSize(limits.turnMaxBytes)} model-output budget. Run a narrower follow-up command.]`;
-    budget.used += Buffer.byteLength(text, "utf8");
+    if (budget) budget.used += Buffer.byteLength(text, "utf8");
     return { ...result, content: [{ type: "text", text }], details: { ...(result.details ?? {}), turnBudgetExceeded: true } };
   }
 
@@ -411,7 +411,7 @@ export function limitRemoteToolResult(
   }
   const content = [...result.content];
   content[textIndex] = { ...content[textIndex], text: text || (kind === "exec" ? "Remote command completed." : "") };
-  budget.used += Buffer.byteLength(content[textIndex].text, "utf8");
+  if (budget) budget.used += Buffer.byteLength(content[textIndex].text, "utf8");
   return {
     ...result,
     content,

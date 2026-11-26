@@ -6,7 +6,7 @@
  * redirected to a remote host through their operations hooks.
  */
 
-import { DEFAULT_MAX_BYTES, formatSize, truncateHead, truncateLine } from "@earendil-works/pi-coding-agent";
+import { DEFAULT_MAX_BYTES, formatSize, truncateHead, truncateLine } from "./truncate.ts";
 import { quote } from "./shell.ts";
 
 export const GREP_DEFAULT_LIMIT = 100;
@@ -109,7 +109,15 @@ export class GrepCollector {
   private trailingContextEnd = 0;
   private lastFile: string | undefined;
 
-  constructor(private limit: number, private context: number, private isDirectory: boolean) {}
+  private limit: number;
+  private context: number;
+  private isDirectory: boolean;
+
+  constructor(limit: number, context: number, isDirectory: boolean) {
+    this.limit = limit;
+    this.context = context;
+    this.isDirectory = isDirectory;
+  }
 
   private formatPath(filePath: string): string {
     if (!this.isDirectory) return filePath.split("/").pop() ?? filePath;

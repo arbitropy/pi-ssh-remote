@@ -2,7 +2,7 @@
  * Pi UI pieces: the masked secret input and the `remote` tool's call/result renderers.
  */
 
-import { DEFAULT_MAX_BYTES, truncateTail } from "@earendil-works/pi-coding-agent";
+import { DEFAULT_MAX_BYTES, truncateTail } from "./truncate.ts";
 import { CURSOR_MARKER, Key, Text, matchesKey, truncateToWidth, visibleWidth, type Component, type Focusable } from "@earendil-works/pi-tui";
 
 // Bounds interactive dialogs (secret prompts, host-key trust, command input) on non-interactive hosts such
