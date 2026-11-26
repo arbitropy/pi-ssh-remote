@@ -5,8 +5,9 @@
  * resolved `user@host`) and the legacy `serverMemories` text into project files; old files are never deleted.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { atomicWriteFileSync } from "./atomic-write.ts";
 import { parseSshCommand } from "./ssh/config.ts";
 
 // Same rule as the catalog NAME_PATTERN; repeated here so project names can never escape the memory directory.
@@ -32,8 +33,7 @@ export function serverIdsForSsh(ssh: string): string[] {
 }
 
 function writeMemoryFile(path: string, memory: MemoryFile): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(memory, null, 2) + "\n", { mode: 0o600 });
+  atomicWriteFileSync(path, JSON.stringify(memory, null, 2) + "\n");
 }
 
 function parseEntries(value: unknown): MemoryEntry[] {

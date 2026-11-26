@@ -11,6 +11,8 @@ export interface ParsedSsh {
   identityFile?: string;
   identityFiles?: string[];
   agent?: string;
+  /** When set, only agent keys matching these identity files are offered (IdentitiesOnly yes or -i). */
+  agentIdentities?: string[];
   jumps?: ParsedSsh[];
   label: string;
   command: string;
@@ -85,7 +87,8 @@ function resolveSshHost(
     "~/.ssh/id_ed25519", "~/.ssh/id_ecdsa", "~/.ssh/id_rsa",
   ]).filter((path) => path !== "none").map((path) => expandSshPath(path, tokens)))];
   const identityAgent = options.identityagent;
-  const agent = overrides.identityFile || options.identitiesonly === "yes" || identityAgent === "none"
+  // As in OpenSSH, IdentitiesOnly and -i still use the agent but restrict it to the configured identity files.
+  const agent = identityAgent === "none"
     ? undefined
     : identityAgent && identityAgent !== "SSH_AUTH_SOCK"
       ? expandSshPath(String(identityAgent), tokens)
@@ -103,7 +106,8 @@ function resolveSshHost(
   return {
     host, port, username, command, label: `${username}@${host}:${port}`,
     ...(overrides.identityFile ? { identityFile: identityFiles[0] } : {}),
-    identityFiles, ...(agent ? { agent } : {}), ...(jumps.length ? { jumps } : {}),
+    identityFiles, ...(agent ? { agent } : {}),
+    ...(agent && (overrides.identityFile || options.identitiesonly === "yes") ? { agentIdentities: identityFiles } : {}), ...(jumps.length ? { jumps } : {}),
   };
 }
 

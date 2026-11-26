@@ -5,8 +5,8 @@
  */
 
 import type { Client as SshClient } from "ssh2";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { atomicWriteFileSync } from "./atomic-write.ts";
 import { execRemote } from "./exec.ts";
 import { quote } from "./shell.ts";
 import { HOME_CWD } from "./catalog.ts";
@@ -29,8 +29,7 @@ export function createKnownHosts(file: string) {
   const save = (key: string, fingerprint: string): void => {
     const hosts = load();
     hosts[key] = fingerprint;
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify(hosts, null, 2) + "\n", { mode: 0o600 });
+    atomicWriteFileSync(file, JSON.stringify(hosts, null, 2) + "\n");
   };
   return { load, save };
 }
@@ -87,7 +86,7 @@ export function createPool(deps: {
           }
           fingerprint = probed;
         }
-        if (!fingerprint) throw new Error(`Host ${key} is not trusted; connect interactively with /remote first`);
+        if (!fingerprint) throw new Error(`Host ${key} is not trusted yet; its host key must be confirmed once in an interactive session`);
         const client = await deps.auth.authenticateHop(hop, fingerprint, socket, ui ? (label, placeholder) => ui.secret(label, placeholder) : undefined);
         if (closed) { client.destroy(); throw new Error("SSH jump connection closed during connection setup"); }
         clients.push(client);

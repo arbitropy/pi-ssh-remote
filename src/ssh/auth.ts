@@ -46,6 +46,40 @@ function isPassphraseError(error: Error): boolean {
   return /passphrase|encrypted private/i.test(error.message);
 }
 
+/**
+ * An agent limited to keys matching the identity files, like OpenSSH with IdentitiesOnly. A file's public key
+ * comes from its `.pub` or from an unencrypted private key; undefined when no public key can be derived.
+ */
+export function identityFilteredAgent(socketPath: string, identityFiles: string[]): InstanceType<typeof ssh2.OpenSSHAgent> | undefined {
+  const allowed: Buffer[] = [];
+  for (const file of identityFiles) {
+    try {
+      const source = existsSync(`${file}.pub`) ? `${file}.pub` : existsSync(file) && statSync(file).size <= MAX_PRIVATE_KEY_BYTES ? file : undefined;
+      if (!source) continue;
+      const parsed = ssh2Utils.parseKey(readFileSync(source));
+      for (const key of Array.isArray(parsed) ? parsed : [parsed]) {
+        if (!(key instanceof Error)) allowed.push(key.getPublicSSH());
+      }
+    } catch {}
+  }
+  if (!allowed.length) return undefined;
+  class FilteredAgent extends ssh2.OpenSSHAgent {
+    getIdentities(cb: (error: Error | null | undefined, keys?: any[]) => void): void {
+      super.getIdentities((error: Error | null | undefined, keys?: any[]) => {
+        if (error || !keys) return cb(error);
+        cb(null, keys.filter((key) => allowed.some((blob) => blob.equals(key.getPublicSSH()))));
+      });
+    }
+  }
+  return new FilteredAgent(socketPath);
+}
+
+/** The agent to offer for a hop: the plain socket, or one filtered to the hop's identity files. */
+function agentFor(hop: ParsedSsh): string | InstanceType<typeof ssh2.OpenSSHAgent> | undefined {
+  if (!hop.agent) return undefined;
+  return hop.agentIdentities ? identityFilteredAgent(hop.agent, hop.agentIdentities) : hop.agent;
+}
+
 // The extension owns the process-lifetime cache; authentication has no Pi UI dependency.
 export function createSshAuthenticator(credentialCache: SshCredentialCache) {
   function getCachedPassword(config: ParsedSsh): string | undefined {
@@ -84,7 +118,7 @@ export function createSshAuthenticator(credentialCache: SshCredentialCache) {
     let privateKey = parsePrivateKey(keyData, passphrase);
     if (privateKey instanceof Error && isPassphraseError(privateKey)) {
       if (passphrase) deleteCachedKeyPassphrase(parsed);
-      if (!prompt) throw new Error(`SSH private key ${identityPath(parsed)} requires its passphrase again; reconnect interactively`);
+      if (!prompt) throw new Error(`SSH private key ${identityPath(parsed)} requires its passphrase; load it into ssh-agent (ssh-add) or reconnect interactively`);
       passphrase = await prompt(`Passphrase for ${parsed.identityFile}`, "private key passphrase") ?? undefined;
       if (!passphrase) throw new Error("No SSH private key passphrase was provided");
       privateKey = parsePrivateKey(keyData, passphrase);
@@ -115,10 +149,18 @@ export function createSshAuthenticator(credentialCache: SshCredentialCache) {
         return undefined;
       }
     };
-    // An explicit -i remains exclusive, preserving the existing contract.
-    if (hop.identityFile) return connect(hop, await privateKeyAuthentication(hop, prompt), fingerprint, await socket());
-    if (hop.agent) {
-      const client = await attempt({ agent: hop.agent });
+    // An explicit -i stays exclusive: the agent is limited to that key, then the key file itself is used.
+    if (hop.identityFile) {
+      const agent = agentFor(hop);
+      if (agent) {
+        const client = await attempt({ agent });
+        if (client) return client;
+      }
+      return connect(hop, await privateKeyAuthentication(hop, prompt), fingerprint, await socket());
+    }
+    const agent = agentFor(hop);
+    if (agent) {
+      const client = await attempt({ agent });
       if (client) return client;
     }
     for (const identityFile of hop.identityFiles ?? []) {

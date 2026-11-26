@@ -5,8 +5,8 @@
  * saves the catalog, migrates the version 1 endpoint-based file, and parses the user-facing argument formats.
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { copyFileSync, existsSync, readFileSync } from "node:fs";
+import { atomicWriteFileSync } from "./atomic-write.ts";
 import { shellWords } from "./shell.ts";
 import { cacheId, parseSshCommand } from "./ssh/config.ts";
 import { migrateMemories, type MemorySource } from "./memory.ts";
@@ -280,13 +280,6 @@ export function loadCatalog(file: string): Catalog {
   if (raw.version === CATALOG_VERSION) return normalizeCatalog(raw);
   if (raw.version === undefined) return migrateV1(raw).catalog;
   return emptyCatalog(); // written by a newer version
-}
-
-function atomicWriteFileSync(file: string, content: string): void {
-  mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.tmp-${process.pid}`;
-  writeFileSync(temp, content, { mode: 0o600 });
-  renameSync(temp, file);
 }
 
 /** Saves the catalog. Refuses to overwrite a file that cannot be parsed or was written by a newer version. */

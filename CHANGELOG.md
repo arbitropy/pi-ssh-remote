@@ -51,6 +51,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Rel
 - Don't re-establish a remembered SSH connection when the host is non-interactive (for example an RPC embedding that resumes a session); the route is now remembered but left disconnected until the user reconnects interactively, so loading such a session no longer hangs on a private-key passphrase or password prompt.
 - Bound secret, host-key trust, and bare `/remote` command prompts to 30s on non-interactive hosts instead of waiting indefinitely, so an unanswered dialog fails fast instead of wedging the process.
 - Made the `<ssh_remote_connection>` prompt section name the remembered route and offer a reconnect while disconnected (symmetric with the connected state, which now states that tools run on the remote), so an agent resuming a connected workspace sees that its tools run locally and can reconnect with the `remote` tool to reach the remote instead of silently assuming remote operations succeeded.
+- Fixed SSH agent use with `IdentitiesOnly yes` and `-i`: the agent was skipped, so an encrypted key that is loaded in ssh-agent asked for its passphrase. As in OpenSSH, the agent is now used but offers only keys matching the configured identity files (by their `.pub` file, or an unencrypted private key).
+- Fixed known-hosts and project-memory files being written in place; like the catalog they are now written to a temp file and renamed, so a concurrent reader never sees a partial file.
 
 ## [0.1.16] - 2026-11-12
 
