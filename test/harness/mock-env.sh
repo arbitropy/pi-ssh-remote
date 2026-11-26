@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mock SSH environment for pi-ssh-remote integration tests.
-# Usage: mock-env.sh {up [--no-known-hosts] | down | status | env | reset-state}
+# Usage: mock-env.sh {up [--no-known-hosts] | down | status | env | reset-state | flow | prod-sum}
 set -euo pipefail
 
 ROOT="${MOCK_ROOT:-/tmp/pi-ssh-mock}"
@@ -293,11 +293,49 @@ cmd_reset_state() {
   echo "extension state reset in $ROOT/agent"
 }
 
+# Checksum of the prod app tree (file names and contents, without .git); `flow` stores it for check-flow.sh.
+cmd_prod_sum() {
+  (cd "$ROOT/hosts/prod/app" && find . -path ./.git -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum | md5sum | awk '{print $1}')
+}
+
+# Rebuilds the bug-flow fixture from scratch into its pre-fix state: local project (with payments.py) and
+# staging clone share a bare origin, and the prod error log ends with the clue. Needs `up` to have run.
+cmd_flow() {
+  local log="$ROOT/hosts/prod/app/logs/error.log" tmp
+  [[ -f $log ]] || die "$log missing; run up first"
+  rm -rf "$ROOT/flow" "$ROOT/local/project" "$ROOT/hosts/staging/flow"
+  build_local_project
+  cat > "$ROOT/local/project/src/payments.py" <<'PY'
+GATEWAY_TIMEOUT = 5  # seconds
+
+def charge(order_id):
+    return gateway.post("/charge", order_id, timeout=GATEWAY_TIMEOUT)
+PY
+  git -C "$ROOT/local/project" add src/payments.py
+  git -C "$ROOT/local/project" commit -q -m "add payments"
+  git init -q --bare -b main "$ROOT/flow/origin.git"
+  git -C "$ROOT/local/project" remote add origin "$ROOT/flow/origin.git"
+  git -C "$ROOT/local/project" push -q -u origin main
+  git clone -q "$ROOT/flow/origin.git" "$ROOT/hosts/staging/flow"
+  git -C "$ROOT/hosts/staging/flow" config user.name "Mock User"
+  git -C "$ROOT/hosts/staging/flow" config user.email "mock@example.invalid"
+  git -C "$ROOT/hosts/staging/flow" config commit.gpgsign false
+  tmp="$log.tmp"
+  head -n 2000 "$log" > "$tmp"
+  echo '2026-11-25T09:41:07Z ERROR PaymentGateway timeout after 5s (GATEWAY_TIMEOUT=5) order=991; gateway p99 latency is 12s, timeouts must be at least 20s' >> "$tmp"
+  mv "$tmp" "$log"
+  mkdir -p "$ROOT/out"
+  cmd_prod_sum > "$ROOT/out/prod-before.md5"
+  echo "flow fixture ready: origin $(git -C "$ROOT/flow/origin.git" rev-parse --short HEAD) (main), local/project, hosts/staging/flow, clue at prod logs/error.log:2001"
+}
+
 case "${1:-}" in
   up) shift; cmd_up "$@" ;;
   down) cmd_down ;;
   status) cmd_status ;;
   env) cmd_env ;;
   reset-state) cmd_reset_state ;;
-  *) echo "usage: $0 {up [--no-known-hosts]|down|status|env|reset-state}" >&2; exit 2 ;;
+  flow) cmd_flow ;;
+  prod-sum) cmd_prod_sum ;;
+  *) echo "usage: $0 {up [--no-known-hosts]|down|status|env|reset-state|flow|prod-sum}" >&2; exit 2 ;;
 esac

@@ -30,6 +30,9 @@
   "bugs": {
     "url": "https://github.com/petrichor20211/pi-ssh-remote/issues"
   },
+  "scripts": {
+    "build:claude": "node scripts/build-claude.mjs"
+  },
   "dependencies": {
     "ssh-config": "^5.3.0",
     "ssh2": "^1.17.0"
@@ -44,5 +47,9 @@
     "extensions": [
       "./index.ts"
     ]
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "esbuild": "0.28.2"
   }
 }

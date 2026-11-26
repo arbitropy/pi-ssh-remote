@@ -1,0 +1,1 @@
+{"hooks":{"SessionStart":[{"matcher":"clear|resume","hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/bin/ssh-remote\" reset-session","timeout":5}]}]}}

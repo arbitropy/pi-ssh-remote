@@ -1,0 +1,13 @@
+{"steps":[
+ {"tool":"mcp__plugin_ssh-remote_ssh__remote","input":{"action":"list"}},
+ {"tool":"mcp__plugin_ssh-remote_ssh__remote","input":{"action":"connect","name":"prod"}},
+ {"tool":"mcp__plugin_ssh-remote_ssh__bash","input":{"project":"prod","command":"grep -n PaymentGateway logs/error.log | tail -2"}},
+ {"tool":"mcp__plugin_ssh-remote_ssh__read","input":{"project":"prod","file_path":"logs/error.log","offset":2000,"limit":5}},
+ {"tool":"Read","input":{"file_path":"/tmp/pi-ssh-mock/local/project/src/payments.py"}},
+ {"tool":"Edit","input":{"file_path":"/tmp/pi-ssh-mock/local/project/src/payments.py","old_string":"GATEWAY_TIMEOUT = 5  # seconds","new_string":"GATEWAY_TIMEOUT = 20  # seconds"}},
+ {"tool":"Bash","input":{"command":"cd /tmp/pi-ssh-mock/local/project && git commit -qam 'Raise GATEWAY_TIMEOUT to 20s' && git push -q origin main && git rev-parse --short HEAD","description":"commit and push"}},
+ {"tool":"mcp__plugin_ssh-remote_ssh__remote","input":{"action":"connect","name":"staging"}},
+ {"tool":"mcp__plugin_ssh-remote_ssh__bash","input":{"project":"staging","command":"git pull -q origin main && grep -n GATEWAY_TIMEOUT src/payments.py && git rev-parse --short HEAD"}},
+ {"tool":"mcp__plugin_ssh-remote_ssh__bash","input":{"project":"prod","command":"touch should-not-exist"}},
+ {"text":"done"}
+]}

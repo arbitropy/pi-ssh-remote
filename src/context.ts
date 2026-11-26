@@ -6,14 +6,24 @@
  *
  * Discovery mirrors Pi's `loadContextFileFromDir` / `loadProjectContextFiles` (resource-loader.js): for every
  * directory from the session cwd up to `/`, the first existing regular file among CONTEXT_FILE_NAMES, ordered
- * outermost ancestor first. Known difference: Pi's git-worktree shadowing logic is not reproduced.
+ * outermost ancestor first. Claude Code hosts pass CLAUDE_CODE_CONTEXT_GROUPS instead, which takes the first
+ * file of each group (so AGENTS.md and CLAUDE.md are both loaded). Known difference: Pi's git-worktree shadowing logic is not reproduced.
  */
 
 import { randomBytes } from "node:crypto";
+import { posix } from "node:path";
 import { quote } from "./shell.ts";
 
 /** Candidate file names per directory, in priority order (the first readable regular file wins). */
 export const CONTEXT_FILE_NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] as const;
+/**
+ * Name groups for hosts that load more than one instruction file per directory: the first existing readable file
+ * of EACH group is used, groups in order. Claude Code users expect both AGENTS.md and CLAUDE.md.
+ */
+export const CLAUDE_CODE_CONTEXT_GROUPS: readonly (readonly string[])[] = [
+  ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD"],
+  ["CLAUDE.md", "CLAUDE.MD"],
+];
 export const MAX_INSTRUCTION_FILE_BYTES = 32 * 1024;
 export const MAX_INSTRUCTION_TOTAL_BYTES = 64 * 1024;
 /** Bound for an explicit fetch (connect, focus, chdir, reconnect). */
@@ -47,18 +57,20 @@ export const newDelimiter = (): string => `__PI_SSH_CTX_${randomBytes(12).toStri
  * followed by `<delimiter> END`. Hex (od, which POSIX guarantees) keeps the framing independent of file content;
  * the delimiter only lets the parser ignore anything a login shell prints around the script's own output.
  * The script stops reading content once the total cap is spent, but still lists the remaining files.
+ * Per directory it takes the first existing readable file of each name group (default: one group, CONTEXT_FILE_NAMES),
+ * in group order; the caps are shared by all files.
  */
-export function buildContextScript(cwd: string, delimiter = newDelimiter(), limits = { file: MAX_INSTRUCTION_FILE_BYTES, total: MAX_INSTRUCTION_TOTAL_BYTES }): string {
+export function buildContextScript(
+  cwd: string,
+  delimiter = newDelimiter(),
+  limits = { file: MAX_INSTRUCTION_FILE_BYTES, total: MAX_INSTRUCTION_TOTAL_BYTES },
+  groups: readonly (readonly string[])[] = [CONTEXT_FILE_NAMES],
+): string {
   if (!cwd.startsWith("/")) throw new Error(`Instruction discovery needs an absolute directory: ${cwd}`);
   if (!/^[A-Za-z0-9_]+$/.test(delimiter)) throw new Error("Invalid delimiter");
-  const names = CONTEXT_FILE_NAMES.join(" ");
-  return [
-    `D=${delimiter}`,
-    `d=${quote(cwd)}`,
-    "total=0",
-    "hex() { od -An -v -tx1 | tr -d ' \\n'; }",
-    "while :; do",
-    `  for n in ${names}; do`,
+  for (const name of groups.flat()) if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error(`Invalid instruction file name: ${name}`);
+  const lookups = groups.flatMap((group) => [
+    `  for n in ${group.join(" ")}; do`,
     '    f="${d%/}/$n"',
     '    if [ -f "$f" ] && [ -r "$f" ]; then',
     "      size=$(wc -c < \"$f\" | tr -d ' ')",
@@ -69,6 +81,14 @@ export function buildContextScript(cwd: string, delimiter = newDelimiter(), limi
     "      break",
     "    fi",
     "  done",
+  ]);
+  return [
+    `D=${delimiter}`,
+    `d=${quote(cwd)}`,
+    "total=0",
+    "hex() { od -An -v -tx1 | tr -d ' \\n'; }",
+    "while :; do",
+    ...lookups,
     '  [ "$d" = / ] && break',
     '  d=${d%/*}; [ -n "$d" ] || d=/',
     "done",
@@ -94,7 +114,8 @@ function cutUtf8(bytes: Buffer, limit: number, total: number): Buffer {
 }
 
 /**
- * Parses the script's output into files ordered outermost ancestor first (the order Pi uses locally).
+ * Parses the script's output into files ordered outermost ancestor first (the order Pi uses locally; files of one
+ * directory keep the script's group order).
  * Applies the byte caps again (a remote that ignores them cannot inflate the prompt), strips a UTF-8 BOM, and
  * appends `[truncated: N of M bytes; read the file for the rest]` to every file the caps cut.
  * Throws when the output has no END line (the script did not finish).
@@ -123,7 +144,14 @@ export function parseContextOutput(stdout: Buffer | string, delimiter: string, l
     files.push({ path, content, includedBytes: kept.length, totalBytes: size });
   }
   if (!finished) throw new Error("instruction discovery output was incomplete");
-  return files.reverse(); // the script walks from the nearest directory outwards
+  // The script walks from the nearest directory outwards: reverse the directories, keep the order within one.
+  const byDirectory: InstructionFile[][] = [];
+  for (const file of files) {
+    const last = byDirectory.at(-1);
+    if (last && posix.dirname(last[0]!.path) === posix.dirname(file.path)) last.push(file);
+    else byDirectory.push([file]);
+  }
+  return byDirectory.reverse().flat();
 }
 
 /** The label that tells remote files from local ones in the system prompt and in tool results. */

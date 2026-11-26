@@ -381,6 +381,29 @@ Host work
 
 这只是明确支持的配置子集，不是完整 OpenSSH 兼容层：不读取系统 SSH 配置；拒绝 `Match` 段及对当前主机生效的 `Include`、`ProxyCommand` 或主机名规范化配置，其他配置项未实现。`IdentitiesOnly yes` 会完全禁用 Agent 认证，`IdentityAgent none` 同样禁用它。配置中的相对密钥路径以用户主目录为基准，支持 `~/` 和 `%d/%h/%n/%p/%r/%u/%%` token。
 
+## Claude Code 插件
+
+`claude-code/` 目录是一个 Claude Code 插件：一个 MCP 服务器（`ssh`）加一个 `ssh-remote` 命令行工具。它与 pi 扩展共用项目目录（`ssh-remote-config.json`）、项目记忆和已知主机，两边保存的项目互相可见。
+
+安装：
+
+```sh
+claude plugin marketplace add /path/to/pi-ssh-remote     # 或 GitHub 仓库，如 arbitropy/pi-ssh-remote
+claude plugin install ssh-remote@pi-ssh-remote
+```
+
+如果 pi 使用了非默认的 `PI_CODING_AGENT_DIR`，请把插件选项 `state_dir` 设为该目录（留空则用 `$PI_CODING_AGENT_DIR`，再退回 `~/.pi/agent`）。会话开始时没有任何连接，由 Claude 用 `remote(action="connect", name=...)` 连接项目，并同时拿到该项目的指令文件（从项目目录到 `/` 的每个目录，取第一个 `AGENTS.override.md`/`AGENTS.md`/`AGENTS.MD`，以及第一个 `CLAUDE.md`/`CLAUDE.MD`，两者都存在时都会加载，最外层目录在前）和记忆。`/clear`（以及在运行中的会话里执行 `/resume`）会断开所有连接，并把插件重置为启动时的状态；这是通过运行 `ssh-remote reset-session` 的 `SessionStart` 钩子实现的。
+
+工具（除 `remote` 外都必须带 `project`，且该项目必须已在本会话连接）：`remote`（列出、连接、断开、状态、切换目录、记忆、复制、端口转发、忘记凭据、增删改项目）、`read`、`edit`、`write`、`bash`、`grep`、`glob`。
+
+守卫（guard）由服务器强制执行，并通过 Claude Code 的审批对话框询问：`readonly` 拒绝 `write`/`edit`，对不能证明只读的 `bash` 先询问；`confirm` 对每次 `write`、`edit`、`bash` 都询问。拒绝或无法回答都视为拒绝，因此无头的 `-p` 运行会拒绝受守卫的调用。
+
+认证：支持 ssh-agent 和未加密的密钥。新的或变化的主机密钥会通过对话框确认。无法询问口令或密码，请先把加密密钥加载进 ssh-agent。
+
+命令行：插件的 `bin/` 在 Claude Code 的 Bash 工具 PATH 中，可在会话里输入 `!ssh-remote list|add|edit|remove|memory|status`。在会话内它使用与该会话服务器相同的状态目录；用 `edit` 修改 guard 会立即对运行中的会话生效。可选的状态栏：把 `statusLine` 命令设为 `~/.claude/plugins/data/ssh-remote-pi-ssh-remote/statusline.sh`，显示形如 `ssh: prod● staging○`。
+
+与 pi 扩展的区别：没有 focus，每次调用都要指明项目；没有每轮输出预算；Claude Code 自带的工具仍然只作用于本机。
+
 ## 版本发布
 
 最新版本：[v0.1.16](https://github.com/petrichor20211/pi-ssh-remote/releases/tag/v0.1.16)

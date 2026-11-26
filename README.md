@@ -335,6 +335,40 @@ Connect with `/remote ssh work`. Without `IdentityFile`, the default keys above 
 
 This is a supported subset, not full OpenSSH compatibility: system SSH config is not read; `Match` sections and applicable `Include`, `ProxyCommand`, or hostname canonicalization are rejected. Other config directives are not implemented. `IdentitiesOnly yes` disables agent authentication entirely; `IdentityAgent none` also disables it. Config key paths resolve relative to the home directory and support `~/` and `%d/%h/%n/%p/%r/%u/%%` tokens.
 
+## Claude Code plugin
+
+The `claude-code/` directory is a Claude Code plugin: an MCP server (`ssh`) plus an `ssh-remote` CLI. It shares the pi catalog (`ssh-remote-config.json`), project memory and known hosts with the pi extension, so projects saved in one are available in the other. Connections use the same `ssh2` code, so the SSH scope above applies.
+
+Install:
+
+```sh
+claude plugin marketplace add /path/to/pi-ssh-remote     # or a GitHub repo, e.g. arbitropy/pi-ssh-remote
+claude plugin install ssh-remote@pi-ssh-remote
+```
+
+If pi runs with a non-default `PI_CODING_AGENT_DIR`, set the plugin option `state_dir` to that directory (empty: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`). A session starts with nothing connected; Claude connects a project with `remote(action="connect", name=...)`, which returns that project's instructions (for every directory from the project directory up to `/`, the first `AGENTS.override.md`/`AGENTS.md`/`AGENTS.MD` and the first `CLAUDE.md`/`CLAUDE.MD`, both when both exist, outermost directory first) and memory. `/clear` (and `/resume` inside a running session) disconnects everything and resets the plugin to its startup state, through a `SessionStart` hook that runs `ssh-remote reset-session`.
+
+Tools (all remote tools except `remote` take a required `project`, which must be connected in this session):
+
+- `remote`: list, connect, disconnect, status, chdir, memory, copy, forward/unforward, forget, add/edit/remove saved projects.
+- `read`, `write`, `edit`: files on the remote (numbered lines with `offset`/`limit`; atomic writes; exact string replacement).
+- `bash`: a command in the project directory; long output is cut to the tail and saved to a local file.
+- `grep`, `glob`: content search with ripgrep (which honours `.gitignore`; the `grep -r` fallback skips `.git` and `node_modules`) and glob search with fd or find (skipping `.git` and `node_modules`).
+
+Guards are enforced by the server and ask through Claude Code's approval dialog: `readonly` blocks `write`/`edit` and asks before any `bash` command that is not provably read-only, `confirm` asks before every `write`, `edit` and `bash`. A declined or unanswerable dialog is a denial, so headless `-p` runs deny guarded calls.
+
+Authentication: ssh-agent and unencrypted keys. A new or changed host key is confirmed in a dialog and stored in `ssh-remote-known-hosts.json`. Passphrases and passwords cannot be asked for, so load encrypted keys into ssh-agent first.
+
+CLI: the plugin's `bin/` is on the PATH of Claude Code's Bash tool, so type `!ssh-remote list|add|edit|remove|memory|status` in a session (`ssh-remote help` for the forms; they match `/remote add|edit|remove|memory`). Inside a session the CLI uses the same state directory as that session's server. Guard changes made with `edit` apply to the running session at once.
+
+Status line (optional): the server writes a stable launcher into its plugin data directory, so a user setting can point at it (`ssh: prod● staging○`, `(ro)`/`(confirm)` for guards):
+
+```json
+"statusLine": {"type": "command", "command": "~/.claude/plugins/data/ssh-remote-pi-ssh-remote/statusline.sh"}
+```
+
+Differences from the pi extension: there is no focus, so every call names its project; there is no per-turn output budget (per-call limits still apply); Claude Code's own `Read`/`Bash`/... keep acting on the local machine.
+
 ## Releases
 
 Latest release: [v0.1.16](https://github.com/petrichor20211/pi-ssh-remote/releases/tag/v0.1.16)

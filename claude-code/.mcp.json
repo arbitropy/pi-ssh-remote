@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "ssh": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/dist/server.mjs"
+      ],
+      "env": {
+        "SSH_REMOTE_STATE_DIR": "${user_config.state_dir}",
+        "SSH_REMOTE_PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}"
+      }
+    }
+  }
+}

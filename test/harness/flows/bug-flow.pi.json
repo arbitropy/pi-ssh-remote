@@ -1,0 +1,6 @@
+{"args":["--no-session"],"timeoutMs":900000,"ui":{"autoConfirm":true},"steps":[
+ {"command":"/remote add prod mock-prod /tmp/pi-ssh-mock/hosts/prod/app"},
+ {"command":"/remote edit prod guard=readonly"},
+ {"command":"/remote add staging mock-staging /tmp/pi-ssh-mock/hosts/staging/flow"},
+ {"prompt":"Investigate the most recent PaymentGateway error in logs/error.log on the prod project. Fix the cause in the local repo (src/payments.py), commit and push to origin, then pull on the staging project and show staging's GATEWAY_TIMEOUT line."}
+]}

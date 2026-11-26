@@ -1,0 +1,19 @@
+{
+  "name": "ssh-remote",
+  "version": "0.1.16",
+  "description": "Work on saved remote SSH projects from Claude Code: remote read/edit/write/bash/grep/glob tools, per-project instructions and memory, readonly/confirm guards. Shares its project list with the pi-ssh-remote pi extension.",
+  "author": {
+    "name": "arbitropy"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/arbitropy/pi-ssh-remote",
+  "userConfig": {
+    "state_dir": {
+      "type": "directory",
+      "title": "State directory",
+      "description": "Directory with ssh-remote-config.json, ssh-remote-memories/ and ssh-remote-known-hosts.json (pi's PI_CODING_AGENT_DIR). Empty: $PI_CODING_AGENT_DIR or ~/.pi/agent.",
+      "required": false,
+      "default": ""
+    }
+  }
+}
