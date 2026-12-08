@@ -18,6 +18,7 @@ const USAGE = `Usage: ssh-remote [list]
        ssh-remote status                    (this Claude Code session's projects)
        ssh-remote statusline                (one line for Claude Code's statusLine command)
        ssh-remote reset-session             (used by the plugin's /clear hook)
+       ssh-remote reset-session --compact   (used by the plugin's compaction hook)
        ssh-remote help`;
 
 class UsageError extends Error {}
@@ -127,11 +128,11 @@ async function statusline(): Promise<void> {
   } catch { /* a status line never fails loudly */ }
 }
 
-/** Tells this Claude Code session's server to reset (disconnect everything). Silent and exit 0 whatever happens. */
-function resetSession(): void {
+/** Tells this Claude Code session's server to reset (disconnect everything), or with `compact` that the conversation was compacted (SIGUSR2: send the context again). Silent and exit 0 whatever happens. */
+function resetSession(compact: boolean): void {
   try {
     const session = currentSession();
-    if (session) process.kill(session.serverPid, "SIGUSR1");
+    if (session) process.kill(session.serverPid, compact ? "SIGUSR2" : "SIGUSR1");
   } catch { /* nothing to reset, or not ours to signal */ }
 }
 
@@ -139,7 +140,7 @@ async function main(argv: string[]): Promise<number> {
   const [command = "list", ...rest] = argv;
   if (command === "help" || command === "--help" || command === "-h") { console.log(USAGE); return 0; }
   if (command === "statusline") { await statusline(); return 0; }
-  if (command === "reset-session") { resetSession(); return 0; }
+  if (command === "reset-session") { resetSession(rest.includes("--compact")); return 0; }
   const session = currentSession();
   const dir = resolveStateDir(session);
   try {

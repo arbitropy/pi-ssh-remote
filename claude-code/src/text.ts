@@ -8,6 +8,7 @@ export const REMOTE_ACTIONS = ["list", "connect", "disconnect", "status", "chdir
 export function serverInstructions(savedCount: number): string {
   return `Tools for saved remote SSH projects. Claude Code's built-in tools act only on this machine: use these tools, with project=<name>, for anything on a remote project, and never reach remote paths through local tools.
 - Sessions start with nothing connected. remote(action="list") shows saved projects; remote(action="connect", name=<exact name>) connects one and returns its AGENTS.md and CLAUDE.md instructions and memory: follow them while working there. Tools fail for projects not connected in this session.
+- Stay connected for the whole session (connections are pooled and cheap); disconnect only when the user asks.
 - Relative paths resolve against the project's directory (change it with remote action="chdir"); every bash call starts there.
 - Guards: readonly blocks write/edit and asks the user before bash that is not read-only; confirm asks before write/edit/bash. Never retry a blocked or declined call.
 - Add, edit or remove saved projects, or delete memory entries, only when the user asks. ${savedCount} saved project(s).`;
@@ -19,7 +20,7 @@ export function toolDescriptions(limits: ReturnType<typeof configuredOutputLimit
     read: `Read a file on a connected remote project. Returns numbered lines (cat -n format), at most ${limits.readMaxLines} lines / ${formatSize(limits.readMaxBytes)} per call; page with offset (1-based line) and limit. Images are returned as images.`,
     edit: "Exact string replacement in a file on a connected remote project, like the local Edit tool: old_string must occur exactly once unless replace_all is true. Read the file first.",
     write: "Create or overwrite a file on a connected remote project (parent directories are created; the write is atomic).",
-    bash: `Run a bash command on a connected remote project, starting in its directory (cd does not persist between calls). Returns the last ${limits.execMaxLines} lines / ${formatSize(limits.execMaxBytes)} of combined stdout and stderr; when cut, the full output is saved to a local file. timeout in ms (default 120000, max 600000).`,
+    bash: `Run a bash command on a connected remote project, starting in its directory (cd does not persist between calls). Returns the last ${limits.execMaxLines} lines / ${formatSize(limits.execMaxBytes)} of combined stdout and stderr; when cut, the full output is saved to a local file. timeout in ms (default 120000, max 3600000). For file contents use read, which keeps the beginning and pages with offset.`,
     grep: "Search file contents on a connected remote project (ripgrep, or grep -r when rg is missing). Returns matching lines as file:line, up to limit matches (default 100).",
     glob: "Find files by glob pattern (for example **/*.py) on a connected remote project. Returns paths relative to path (default: the project directory).",
   };
@@ -36,6 +37,7 @@ export const PARAM = {
   new_string: "Replacement text",
   replace_all: "Replace every occurrence",
   timeout: "Milliseconds",
+  stdin_file: "Local file streamed to the command's stdin, e.g. SQL for psql -f -",
   pattern: "Regex",
   globPattern: "Glob, e.g. **/*.py",
   glob: "Only files matching this glob",

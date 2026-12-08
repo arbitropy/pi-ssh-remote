@@ -392,11 +392,11 @@ claude plugin marketplace add /path/to/pi-ssh-remote     # 或 GitHub 仓库，�
 claude plugin install ssh-remote@pi-ssh-remote
 ```
 
-如果 pi 使用了非默认的 `PI_CODING_AGENT_DIR`，请把插件选项 `state_dir` 设为该目录（留空则用 `$PI_CODING_AGENT_DIR`，再退回 `~/.pi/agent`）。会话开始时没有任何连接，由 Claude 用 `remote(action="connect", name=...)` 连接项目，并同时拿到该项目的指令文件（从项目目录到 `/` 的每个目录，取第一个 `AGENTS.override.md`/`AGENTS.md`/`AGENTS.MD`，以及第一个 `CLAUDE.md`/`CLAUDE.MD`，两者都存在时都会加载，最外层目录在前）和记忆。`/clear`（以及在运行中的会话里执行 `/resume`）会断开所有连接，并把插件重置为启动时的状态；这是通过运行 `ssh-remote reset-session` 的 `SessionStart` 钩子实现的。
+如果 pi 使用了非默认的 `PI_CODING_AGENT_DIR`，请把插件选项 `state_dir` 设为该目录（留空则用 `$PI_CODING_AGENT_DIR`，再退回 `~/.pi/agent`）。会话开始时没有任何连接，由 Claude 用 `remote(action="connect", name=...)` 连接项目，并同时拿到该项目的指令文件（从项目目录到 `/` 的每个目录，取第一个 `AGENTS.override.md`/`AGENTS.md`/`AGENTS.MD`，以及第一个 `CLAUDE.md`/`CLAUDE.MD`，两者都存在时都会加载，最外层目录在前）和记忆。`/clear`（以及在运行中的会话里执行 `/resume`）会断开所有连接，并把插件重置为启动时的状态；这是通过运行 `ssh-remote reset-session` 的 `SessionStart` 钩子实现的。Claude 应在整个会话期间保持连接（连接是池化的）：重新连接一个指令和记忆都没有变化的项目时，只返回一行 `unchanged since HH:MM UTC`，不再重发；Claude Code 压缩对话后（来源为 `compact` 的 `SessionStart` 钩子会运行 `ssh-remote reset-session --compact`），每个已连接项目的下一个工具结果会再次附带它的指令和记忆，连接本身不受影响。
 
-工具（除 `remote` 外都必须带 `project`，且该项目必须已在本会话连接）：`remote`（列出、连接、断开、状态、切换目录、记忆、复制、端口转发、忘记凭据、增删改项目）、`read`、`edit`、`write`、`bash`、`grep`、`glob`。
+工具（除 `remote` 外都必须带 `project`，且该项目必须已在本会话连接）：`remote`（列出、连接、断开、状态、切换目录、记忆、复制、端口转发、忘记凭据、增删改项目）、`read`、`edit`、`write`、`bash`、`grep`、`glob`。读文件内容请用 `read`（保留开头，可用 `offset` 翻页），不要用 `bash` 的输出。`bash` 的 `timeout` 单位为毫秒（默认 120000，最大 3600000，即 1 小时，更大的值会被截为最大值）；可选的 `stdin_file` 把本机文件（最大 50 MB）流式送入命令的标准输入，例如 `psql -f -` 的 SQL，无需内联到命令里；不带它时标准输入立即结束（EOF），读标准输入的命令不会卡住。
 
-守卫（guard）由服务器强制执行，并通过 Claude Code 的审批对话框询问：`readonly` 拒绝 `write`/`edit`，对不能证明只读的 `bash` 先询问；`confirm` 对每次 `write`、`edit`、`bash` 都询问。拒绝或无法回答都视为拒绝，因此无头的 `-p` 运行会拒绝受守卫的调用。
+守卫（guard）由服务器强制执行，并通过 Claude Code 的审批对话框询问：`readonly` 拒绝 `write`/`edit`，对不能证明只读的 `bash` 先询问；`confirm` 对每次 `write`、`edit`、`bash` 都询问。拒绝或无法回答都视为拒绝，因此无头的 `-p` 运行会拒绝受守卫的调用。内嵌 Claude Code 的宿主（例如 Paseo）会自动取消这些对话框，所以受守卫的调用在那里会被拒绝；错误信息会说明对话框被取消，而不是用户拒绝。这类宿主请使用较宽松的 guard（`ssh-remote edit NAME guard=`）。
 
 认证：支持 ssh-agent 和未加密的密钥。新的或变化的主机密钥会通过对话框确认。无法询问口令或密码，请先把加密密钥加载进 ssh-agent。
 

@@ -1,8 +1,11 @@
 /** Tool schemas, argument validation, and handlers. Handlers throw plain Errors; `callTool` turns them into isError results. */
 
-import { posix } from "node:path";
+import type { ClientChannel } from "ssh2";
+import { createReadStream, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, posix, resolve } from "node:path";
 import { quote } from "../../src/shell.ts";
-import { DEFAULT_MAX_BYTES } from "../../src/truncate.ts";
+import { DEFAULT_MAX_BYTES, formatSize } from "../../src/truncate.ts";
 import {
   applyProjectFields, configuredOutputLimits, saveCatalog, unknownProjectMessage, validateProjectName, type ProjectFields,
 } from "../../src/catalog.ts";
@@ -14,6 +17,7 @@ import {
 } from "../../src/exec.ts";
 import { buildFindScript, buildGrepScript, FIND_DEFAULT_LIMIT, GrepCollector, grepLimits, GREP_DEFAULT_LIMIT, LineSplitter, parseFindOutput } from "../../src/remote-search.ts";
 import { guardMeaning } from "../../src/guard.ts";
+import { MAX_COPY_BYTES } from "../../src/copy.ts";
 import { formatSavedList } from "./format.ts";
 import { CONFIG_FILE, MEMORY_DIR } from "./paths.ts";
 import type { Session, SessionProject } from "./session.ts";
@@ -30,10 +34,18 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_EDIT_BYTES = 10 * 1024 * 1024;
 const MAX_LINE_CHARS = 2000;
 const DEFAULT_BASH_TIMEOUT_MS = 120_000;
-const MAX_BASH_TIMEOUT_MS = 600_000;
+const MAX_BASH_TIMEOUT_MS = 3_600_000;
+const READ_HINT = "[For remote files, read with offset/limit keeps the beginning.]";
 
 const text = (value: string): ToolResult => ({ content: [{ type: "text", text: value }] });
 const fail = (value: string): ToolResult => ({ isError: true, content: [{ type: "text", text: value }] });
+
+/** Puts a line in front of a result's first text (or as its first item when it starts with an image). */
+const prependText = (result: ToolResult, line: string, separator = "\n"): ToolResult => {
+  const first = result.content[0];
+  if (first?.type === "text") return { ...result, content: [{ type: "text", text: `${line}${separator}${first.text}` }, ...result.content.slice(1)] };
+  return { ...result, content: [{ type: "text", text: line }, ...result.content] };
+};
 
 // ---- schemas ---------------------------------------------------------------------------------------------
 
@@ -59,7 +71,7 @@ export function toolList(limits: Limits) {
     },
     {
       name: "bash", description: d.bash, _meta: ALWAYS_LOAD, annotations: { destructiveHint: true },
-      inputSchema: { type: "object", required: ["project", "command"], properties: { project, command: prop("string"), timeout: prop("number", PARAM.timeout) } },
+      inputSchema: { type: "object", required: ["project", "command"], properties: { project, command: prop("string"), timeout: prop("number", PARAM.timeout), stdin_file: prop("string", PARAM.stdin_file) } },
     },
     {
       name: "read", description: d.read, _meta: ALWAYS_LOAD, annotations: { readOnlyHint: true, idempotentHint: true },
@@ -247,19 +259,84 @@ async function edit(session: Session, args: Args, signal?: AbortSignal): Promise
 
 // ---- bash --------------------------------------------------------------------------------------------------
 
+/** A bash `stdin_file`, checked before the guard: absolute, `~/` or relative to the local working directory. */
+function checkStdinFile(session: Session, value: string): { path: string; size: number } {
+  const home = (path: string): string => path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path;
+  const path = resolve(session.localCwd, home(value));
+  let stat;
+  try { stat = statSync(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR") throw new Error(`stdin_file not found: ${path}`);
+    throw new Error(`stdin_file could not be read: ${path} (${(error as Error).message})`);
+  }
+  if (!stat.isFile()) throw new Error(`stdin_file is not a regular file: ${path}`);
+  if (stat.size > MAX_COPY_BYTES) throw new Error(`stdin_file is larger than ${MAX_COPY_BYTES / 1024 / 1024} MB: ${path}`);
+  return { path, size: stat.size };
+}
+
+/**
+ * ssh2's `signal()` does nothing once the channel's writable side has ended (SSH itself allows a signal request after
+ * EOF), but abort and timeout must still send TERM to the remote process (closing a channel alone does not stop it).
+ * After a streamed stdin_file has ended the channel, this sends it through ssh2's protocol object, as signal() does.
+ */
+function signalAfterEof(stream: ClientChannel): void {
+  const channel = stream as unknown as { outgoing?: { id: number; state: string }; _client?: { _protocol?: { signal(id: number, name: string): void } } };
+  const viaWritable = stream.signal.bind(stream);
+  stream.signal = (name: string): void => {
+    viaWritable(name);
+    if (stream.writable || !channel.outgoing || !["open", "eof"].includes(channel.outgoing.state)) return;
+    try { channel._client?._protocol?.signal(channel.outgoing.id, name); } catch { /* channel may already be gone */ }
+  };
+}
+
+/**
+ * Streams a local file into the exec channel's stdin and ends it at EOF. Stops quietly when the command exits
+ * without reading everything (the channel closes) and when the call is aborted.
+ */
+function streamStdin(stream: ClientChannel, path: string, signal?: AbortSignal): void {
+  const source = createReadStream(path);
+  const stop = (): void => { source.unpipe(stream); source.destroy(); };
+  source.on("error", () => { stop(); try { stream.end(); } catch { /* channel may already be gone */ } });
+  source.once("close", () => { signal?.removeEventListener("abort", stop); stream.off("close", stop); });
+  stream.once("close", stop);
+  signal?.addEventListener("abort", stop, { once: true });
+  source.pipe(stream); // ends the channel's stdin at EOF
+}
+
 async function bash(session: Session, args: Args, signal?: AbortSignal): Promise<ToolResult> {
   const rt = session.resolveProject(args.project);
   const command = reqString(args, "command");
-  const timeout = args.timeout === undefined ? DEFAULT_BASH_TIMEOUT_MS : args.timeout;
-  if (typeof timeout !== "number" || !(timeout > 0) || timeout > MAX_BASH_TIMEOUT_MS) throw new Error(`Invalid argument: timeout must be a number of milliseconds between 1 and ${MAX_BASH_TIMEOUT_MS}.`);
-  await session.enforceGuard("bash", rt, { command }, signal);
+  const requested = args.timeout === undefined ? DEFAULT_BASH_TIMEOUT_MS : args.timeout;
+  if (typeof requested !== "number" || !(requested > 0)) throw new Error("Invalid argument: timeout must be a number of milliseconds greater than 0.");
+  const clamped = requested > MAX_BASH_TIMEOUT_MS;
+  const timeout = clamped ? MAX_BASH_TIMEOUT_MS : requested;
+  const stdinValue = optString(args, "stdin_file");
+  const stdin = stdinValue?.trim() ? checkStdinFile(session, stdinValue.trim()) : undefined;
+  try {
+    const result = await runBash(session, rt, command, timeout, stdin, signal);
+    return clamped ? prependText(result, `[timeout clamped to ${MAX_BASH_TIMEOUT_MS} ms]`) : result;
+  } catch (error) {
+    if (!clamped || signal?.aborted) throw error;
+    return prependText(fail(error instanceof Error ? error.message : String(error)), `[timeout clamped to ${MAX_BASH_TIMEOUT_MS} ms]`);
+  }
+}
+
+async function runBash(session: Session, rt: SessionProject, command: string, timeout: number, stdin: { path: string; size: number } | undefined, signal?: AbortSignal): Promise<ToolResult> {
+  await session.enforceGuard("bash", rt, { command, ...(stdin ? { stdin: `${stdin.path} (${formatSize(stdin.size)})` } : {}) }, signal);
   const seconds = Math.ceil(timeout / 1000);
   const limits = fileLimits(session);
   const output = new RemoteExecAccumulator(limits.execMaxLines, limits.execMaxBytes);
   let result: { code: number | null; timedOut: boolean };
   try {
-    const stream = await session.withReconnect(rt, (client) => openAbortableExec(client, remoteCommandLine(command, seconds, rt.cwd), signal), signal);
-    result = await runExecChannel(stream, seconds, (chunk) => output.append(chunk), (chunk) => output.append(chunk), signal);
+    // Without stdin_file the command reads /dev/null, so it gets EOF at once while the channel stays writable and
+    // abort/timeout can use ssh2's public signal(). Only a streamed stdin_file ends the channel and needs signalAfterEof.
+    const line = stdin ? remoteCommandLine(command, seconds, rt.cwd) : `${remoteCommandLine(command, seconds, rt.cwd)} </dev/null`;
+    const stream = await session.withReconnect(rt, (client) => openAbortableExec(client, line, signal), signal);
+    if (stdin) signalAfterEof(stream);
+    const finished = runExecChannel(stream, seconds, (chunk) => output.append(chunk), (chunk) => output.append(chunk), signal);
+    // Listeners are attached before the file is streamed in.
+    if (stdin) streamStdin(stream, stdin.path, signal);
+    result = await finished;
   } catch (error) {
     output.close();
     if (signal?.aborted) return fail("Command aborted");
@@ -268,6 +345,7 @@ async function bash(session: Session, args: Args, signal?: AbortSignal): Promise
   const { code, timedOut } = result;
   const done = output.finish();
   done.text = done.text.replace(/\n+$/, ""); // the model gets the output without its final newline
+  if (done.truncation.truncated) done.text += `\n${READ_HINT}`;
   const hasOutput = done.truncation.totalBytes > 0;
   if (timedOut || code === 124 || code === 137) return fail(`Command timed out after ${seconds} s${hasOutput ? `\n\n${done.text}` : ""}`);
   if (code !== 0) return fail(`${hasOutput ? `${done.text}\n\n` : ""}Exit code ${code ?? "unknown (killed by a signal)"}`);
@@ -385,7 +463,7 @@ async function remote(session: Session, args: Args, signal?: AbortSignal): Promi
       if (unavailableCwd) lines.push(`SSH remote directory unavailable: ${unavailableCwd}; connected ${name} in default directory ${rt.cwd}`);
       if (project?.guard) lines.push(`Guard: ${project.guard} (${guardMeaning(project.guard)})`);
       if (project?.note) lines.push(`Note: ${project.note}`);
-      lines.push(session.switchContextText(rt));
+      lines.push(session.connectContextText(rt));
       lines.push(`Memory file: ${projectMemoryPath(MEMORY_DIR, name)} (edit it with the local Edit tool only when the user asks to remember or forget something).`);
       return text(lines.join("\n"));
     }
@@ -404,7 +482,10 @@ async function remote(session: Session, args: Args, signal?: AbortSignal): Promi
       const after = session.cachedInstructions(rt);
       let extra = "";
       if (rt.contextError) extra = `Project instructions for ${rt.name} could not be refreshed for ${resolved}: ${rt.contextError}`;
-      else if (!sameInstructionPaths(before, after)) extra = after.length ? formatSwitchContext(rt.name, after, undefined) : `No project instructions found for ${resolved}.`;
+      else if (!sameInstructionPaths(before, after)) {
+        extra = after.length ? formatSwitchContext(rt.name, after, undefined) : `No project instructions found for ${resolved}.`;
+        if (after.length) session.markContextDelivered(rt);
+      }
       return text([`${rt.name} working directory: ${resolved}`, extra].filter(Boolean).join("\n"));
     }
     case "memory": {
@@ -461,9 +542,15 @@ export async function callTool(session: Session, name: string, args: unknown, si
   const handler = Object.hasOwn(HANDLERS, name) ? HANDLERS[name]! : undefined;
   if (!handler) return fail(`Unknown tool: ${name}`);
   if (args !== undefined && (typeof args !== "object" || args === null || Array.isArray(args))) return fail("Invalid arguments: expected an object.");
-  try { return await handler(session, (args ?? {}) as Args, signal); }
+  let result: ToolResult;
+  try { result = await handler(session, (args ?? {}) as Args, signal); }
   catch (error) {
     if (signal?.aborted) return fail("Aborted");
-    return fail(error instanceof Error ? error.message : String(error));
+    result = fail(error instanceof Error ? error.message : String(error));
   }
+  // After a compaction the first result for a project starts with its instructions and memory again.
+  const input = (args ?? {}) as Args;
+  const target = typeof input.project === "string" ? input.project : name === "remote" && typeof input.name === "string" ? input.name : undefined;
+  const again = target === undefined ? undefined : session.takeRedelivery(target);
+  return again === undefined ? result : prependText(result, again, "\n\n");
 }

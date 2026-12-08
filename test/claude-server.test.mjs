@@ -37,7 +37,7 @@ if (up) mkdirSync(scratch, { recursive: true });
 after(() => { rmSync(scratch, { recursive: true, force: true }); for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
 
 /** Starts a server on a fresh state dir. `answer` is what the next dialogs get; `elicitation: false` declares no capability. */
-async function start({ elicitation = true, knownHosts = true, dropKnownHost } = {}) {
+async function start({ elicitation = true, knownHosts = true, dropKnownHost, env: extraEnv = {} } = {}) {
   const state = tmp("claude-state-");
   const xdg = tmp("claude-xdg-");
   const local = tmp("claude-local-");
@@ -50,12 +50,12 @@ async function start({ elicitation = true, knownHosts = true, dropKnownHost } = 
     if (dropKnownHost) delete hosts[dropKnownHost];
     writeFileSync(join(state, "ssh-remote-known-hosts.json"), JSON.stringify(hosts));
   }
-  const env = { HOME: join(MOCK, "home"), SSH_REMOTE_STATE_DIR: state, CLAUDE_PROJECT_DIR: local, XDG_RUNTIME_DIR: xdg, PATH: process.env.PATH };
+  const env = { HOME: join(MOCK, "home"), SSH_REMOTE_STATE_DIR: state, CLAUDE_PROJECT_DIR: local, XDG_RUNTIME_DIR: xdg, PATH: process.env.PATH, ...extraEnv };
   const transport = new StdioClientTransport({ command: process.execPath, args: [BUNDLE], env, stderr: "pipe" });
   const client = new Client({ name: "test", version: "1" }, { capabilities: elicitation ? { elicitation: {} } : {} });
   const dialogs = [];
   const ctl = { answer: "accept", dialogs, state, xdg, local, client, transport };
-  if (elicitation) client.setRequestHandler(ElicitRequestSchema, async (request) => { dialogs.push(request.params.message); return { action: ctl.answer }; });
+  if (elicitation) client.setRequestHandler(ElicitRequestSchema, async (request) => { dialogs.push(request.params.message); return ctl.answer === "hang" ? new Promise(() => {}) : { action: ctl.answer }; });
   await client.connect(transport);
   ctl.pid = transport.pid;
   ctl.call = async (name, args = {}, options) => {
@@ -81,6 +81,11 @@ t("1. tools/list: seven tools, alwaysLoad on four, project required, instruction
   }
   assert.deepEqual(tools.find((tool) => tool.name === "remote").inputSchema.required, ["action"]);
   assert.match(main.client.getInstructions(), /Tools for saved remote SSH projects.*0 saved project\(s\)\./s);
+  assert.match(main.client.getInstructions(), /^- Stay connected for the whole session \(connections are pooled and cheap\); disconnect only when the user asks\.$/m);
+  const bash = tools.find((tool) => tool.name === "bash");
+  assert.match(bash.description, /timeout in ms \(default 120000, max 3600000\)\. For file contents use read, which keeps the beginning and pages with offset\.$/);
+  assert.equal(bash.inputSchema.properties.stdin_file.description, "Local file streamed to the command's stdin, e.g. SQL for psql -f -");
+  assert.deepEqual(bash.inputSchema.required, ["project", "command"]);
 });
 
 t("2. remote add and list", async () => {
@@ -202,7 +207,8 @@ t("7. bash", async () => {
   const big = await main.call("bash", { project: "bench", command: "seq 1 5000" });
   assert.equal(big.isError, undefined);
   assert.match(big.text, /^\d+\n/);
-  assert.match(big.text, /\n5000\n\n\[Showing lines \d+-500[01] of 500[01] .*Full output: (\S+)\]$/);
+  assert.match(big.text, /\n5000\n\n\[Showing lines \d+-500[01] of 500[01] .*Full output: (\S+)\]\n\[For remote files, read with offset\/limit keeps the beginning\.\]$/);
+  assert.doesNotMatch(exit.text, /For remote files/);
   const full = readFileSync(big.text.match(/Full output: ([^\]]+)\]/)[1], "utf8");
   assert.ok(full.split("\n").length >= 5001);
   const started = Date.now();
@@ -220,6 +226,16 @@ t("7. bash", async () => {
   // the bracket keeps this command line from matching its own pattern
   const gone = await waitFor(async () => (await main.call("bash", { project: "bench", command: "pgrep -f 'sleep 41[.]7' || true" })).text === "");
   assert.ok(gone, "the remote sleep was stopped");
+  // With stdin_file the channel's stdin has ended before the abort, so TERM goes out after EOF.
+  const input = join(mkdtempSync(join(tmpdir(), "stdin-abort-")), "in.txt");
+  writeFileSync(input, "a\nb\n");
+  const late = new AbortController();
+  setTimeout(() => late.abort(), 1500);
+  const t1 = Date.now();
+  await assert.rejects(main.call("bash", { project: "bench", command: "cat >/dev/null; sleep 41.8; echo late", stdin_file: input }, { signal: late.signal }));
+  assert.ok(Date.now() - t1 < 4500, "the aborted stdin_file call settles promptly");
+  const stopped = await waitFor(async () => (await main.call("bash", { project: "bench", command: "pgrep -f 'sleep 41[.]8' || true" })).text === "");
+  assert.ok(stopped, "the remote sleep after a streamed stdin was stopped");
 });
 
 t("8. grep and glob", async () => {
@@ -248,12 +264,12 @@ t("9. guards", async () => {
   main.answer = "decline";
   const declined = await main.call("bash", { project: "prod", command: "touch x" });
   assert.equal(declined.isError, true);
-  assert.equal(declined.text, "The user did not approve this command on prod (guard: readonly). Do not retry; ask the user how to proceed.");
+  assert.equal(declined.text, "The user declined this command on prod (guard: readonly). Do not retry; ask the user how to proceed.");
   assert.equal(main.dialogs.length, 1);
   assert.match(main.dialogs[0], /^prod \(guard: readonly\)\nbash:\ntouch x\n\nNot recognized as read-only: touch x$/);
   assert.equal(existsSync(join(prodApp, "x")), false);
   main.answer = "cancel";
-  assert.match((await main.call("bash", { project: "prod", command: "touch x" })).text, /^The user did not approve/);
+  assert.match((await main.call("bash", { project: "prod", command: "touch x" })).text, /^The approval dialog for this command on prod \(guard: readonly\) was cancelled or could not be shown, so it did not run\./);
 
   main.answer = "accept";
   await main.call("remote", { action: "connect", name: "staging" });
@@ -261,7 +277,7 @@ t("9. guards", async () => {
   assert.equal((await main.call("bash", { project: "staging", command: "echo hi" })).text, "hi");
   assert.deepEqual(main.dialogs, ["staging (guard: confirm)\nbash:\necho hi"]);
   main.answer = "decline";
-  assert.match((await main.call("write", { project: "staging", file_path: "nope.txt", content: "y" })).text, /^The user did not approve this write on staging/);
+  assert.match((await main.call("write", { project: "staging", file_path: "nope.txt", content: "y" })).text, /^The user declined this write on staging/);
   assert.match(main.dialogs.at(-1), /^staging \(guard: confirm\)\nwrite: nope\.txt \(1 bytes\)$/);
   assert.equal(existsSync(join(stagingApp, "nope.txt")), false);
   main.answer = "accept";
@@ -372,5 +388,199 @@ t("14. SIGUSR1 resets the server to its startup state (the /clear hook)", async 
     assert.equal((await fresh.call("bash", { project: "bench", command: "echo $MOCK_HOST" })).text, "bench");
   } finally {
     await fresh.client.close();
+  }
+});
+
+
+t("15. connecting again sends unchanged instructions and memory only once", async () => {
+  const c = await start();
+  try {
+    await c.call("remote", { action: "add", name: "prod", ssh: "mock-prod", cwd: prodApp, guard: "readonly" });
+    const first = await c.call("remote", { action: "connect", name: "prod" });
+    assert.match(first.text, /PROD-MARKER-7731/);
+    assert.doesNotMatch(first.text, /unchanged since/);
+    const memory = first.text.match(/Memory file: (\S+) \(edit it/)[1];
+    assert.equal((await c.call("remote", { action: "disconnect", name: "prod" })).text, "Disconnected prod.");
+    const second = await c.call("remote", { action: "connect", name: "prod" });
+    assert.match(second.text, /^Connected prod /);
+    assert.match(second.text, /^Project instructions and memory for prod are unchanged since \d\d:\d\d UTC \(already in this conversation\)\.$/m);
+    assert.doesNotMatch(second.text, /PROD-MARKER-7731/);
+    assert.match(second.text, /Guard: readonly/);
+    // already connected: the same rule
+    const third = await c.call("remote", { action: "connect", name: "prod" });
+    assert.match(third.text, /^prod is already connected /);
+    assert.match(third.text, /are unchanged since/);
+    // a changed memory file makes the next connect full again
+    writeFileSync(memory, JSON.stringify({ project: "prod", entries: [{ id: "note", content: "MEMORY-MARKER-4410" }] }));
+    await c.call("remote", { action: "disconnect", name: "prod" });
+    const changed = await c.call("remote", { action: "connect", name: "prod" });
+    assert.doesNotMatch(changed.text, /unchanged since/);
+    assert.match(changed.text, /PROD-MARKER-7731/);
+    assert.match(changed.text, /MEMORY-MARKER-4410/);
+    assert.match((await c.call("remote", { action: "connect", name: "prod" })).text, /are unchanged since/);
+    // SIGUSR1 (reset) forgets what was delivered
+    process.kill(c.pid, "SIGUSR1");
+    assert.ok(await waitFor(() => JSON.parse(readFileSync(c.stateFile, "utf8")).projects.length === 0, 3000));
+    assert.match((await c.call("remote", { action: "connect", name: "prod" })).text, /PROD-MARKER-7731/);
+  } finally { await c.client.close(); }
+});
+
+t("16. SIGUSR2 (compaction) re-delivers the context with the next result of a connected project, once", async () => {
+  const c = await start();
+  try {
+    await c.call("remote", { action: "add", name: "prod", ssh: "mock-prod", cwd: prodApp, guard: "readonly" });
+    await c.call("remote", { action: "add", name: "bench", ssh: "mock-bench", cwd: scratch });
+    await c.call("remote", { action: "connect", name: "prod" });
+    await c.call("remote", { action: "connect", name: "bench" });
+    const serverPid = JSON.parse(readFileSync(c.stateFile, "utf8")).serverPid;
+    assert.equal(serverPid, c.pid);
+    process.kill(serverPid, "SIGUSR2");
+    await sleep(300);
+    assert.ok(alive(serverPid), "the server survives SIGUSR2");
+    const after = await c.call("bash", { project: "prod", command: "echo done-1" });
+    assert.match(after.text, /^\[remote\] The conversation was compacted; instructions and memory for prod again:\n/);
+    assert.match(after.text, /PROD-MARKER-7731/);
+    assert.match(after.text, /\n\ndone-1$/);
+    assert.equal((await c.call("bash", { project: "prod", command: "echo done-2" })).text, "done-2");
+    // connections stay; another project is marked independently, and a failing call is prefixed too
+    const bench = await c.call("read", { project: "bench", file_path: "no-such-file.txt" });
+    assert.equal(bench.isError, true);
+    assert.match(bench.text, /^\[remote\] The conversation was compacted; instructions and memory for bench again:\n/);
+    assert.match(bench.text, /File does not exist: /);
+    assert.equal((await c.call("bash", { project: "bench", command: "echo $MOCK_HOST" })).text, "bench");
+    // a connect result after compaction is the full text and is not delivered twice
+    process.kill(serverPid, "SIGUSR2");
+    await sleep(300);
+    const again = await c.call("remote", { action: "connect", name: "prod" });
+    assert.match(again.text, /PROD-MARKER-7731/);
+    assert.doesNotMatch(again.text, /The conversation was compacted/);
+    assert.equal((await c.call("bash", { project: "prod", command: "echo done-3" })).text, "done-3");
+    // after compaction the next disconnect+connect is full too (the digest was cleared)
+    process.kill(serverPid, "SIGUSR2");
+    await sleep(300);
+    await c.call("remote", { action: "disconnect", name: "bench" });
+    assert.equal((await c.call("bash", { project: "prod", command: "echo done-4" })).text.startsWith("[remote] The conversation was compacted"), true);
+    assert.doesNotMatch((await c.call("remote", { action: "connect", name: "bench" })).text, /unchanged since/);
+  } finally { await c.client.close(); }
+});
+
+t("17. bash timeout above the maximum is clamped, not rejected", async () => {
+  const c = await start();
+  try {
+    await c.call("remote", { action: "add", name: "bench", ssh: "mock-bench", cwd: scratch });
+    await c.call("remote", { action: "connect", name: "bench" });
+    const ok = await c.call("bash", { project: "bench", command: "echo ok", timeout: 4_000_000 });
+    assert.equal(ok.isError, undefined);
+    assert.equal(ok.text, "[timeout clamped to 3600000 ms]\nok");
+    const failed = await c.call("bash", { project: "bench", command: "exit 3", timeout: 99_999_999 });
+    assert.equal(failed.isError, true);
+    assert.match(failed.text, /^\[timeout clamped to 3600000 ms\]\n[\s\S]*Exit code 3$/);
+    assert.equal((await c.call("bash", { project: "bench", command: "echo ok", timeout: 3_600_000 })).text, "ok");
+    for (const timeout of [0, -5, "10", null]) {
+      const bad = await c.call("bash", { project: "bench", command: "echo ok", timeout });
+      assert.equal(bad.isError, true, String(timeout));
+      assert.match(bad.text, /timeout must be a number/);
+    }
+  } finally { await c.client.close(); }
+});
+
+t("18. bash stdin_file and EOF on stdin", async () => {
+  const c = await start();
+  try {
+    await c.call("remote", { action: "add", name: "bench", ssh: "mock-bench", cwd: scratch });
+    await c.call("remote", { action: "add", name: "staging", ssh: "mock-staging", cwd: stagingApp, guard: "confirm" });
+    await c.call("remote", { action: "connect", name: "bench" });
+    await c.call("remote", { action: "connect", name: "staging" });
+    const file = join(c.local, "three.sql");
+    writeFileSync(file, "select 1;\nselect 2;\nselect 3;\n");
+    assert.equal((await c.call("bash", { project: "bench", command: "wc -l", stdin_file: file })).text.trim(), "3");
+    assert.equal((await c.call("bash", { project: "bench", command: "cat", stdin_file: "three.sql" })).text, "select 1;\nselect 2;\nselect 3;"); // relative to the local working directory
+    assert.equal((await c.call("bash", { project: "bench", command: "cat > got.txt; wc -c < got.txt", stdin_file: file })).text.trim(), "30");
+    // ~/ resolves against the local home
+    const home = join(MOCK, "home");
+    // (the server runs with HOME=<mock home>)
+    writeFileSync(join(home, "stdin-home-test.txt"), "a\nb\n");
+    try { assert.equal((await c.call("bash", { project: "bench", command: "wc -l", stdin_file: "~/stdin-home-test.txt" })).text.trim(), "2"); }
+    finally { rmSync(join(home, "stdin-home-test.txt"), { force: true }); }
+    // stdin is at EOF without stdin_file: cat returns instead of waiting for the timeout
+    const started = Date.now();
+    const none = await c.call("bash", { project: "bench", command: "cat" });
+    assert.ok(Date.now() - started < 5000, "cat returned promptly");
+    assert.equal(none.isError, undefined);
+    assert.equal(none.text, "");
+    // a command that stops reading early is not an error, and a big file is not buffered whole
+    const big = join(c.local, "big.bin");
+    writeFileSync(big, Buffer.alloc(8 * 1024 * 1024, 97));
+    const head = await c.call("bash", { project: "bench", command: "head -c 5", stdin_file: big });
+    assert.equal(head.isError, undefined);
+    assert.equal(head.text, "aaaaa");
+    assert.equal((await c.call("bash", { project: "bench", command: "wc -c", stdin_file: big })).text.trim(), String(8 * 1024 * 1024));
+    // validation, before any dialog
+    c.dialogs.length = 0;
+    const missing = await c.call("bash", { project: "staging", command: "cat", stdin_file: join(c.local, "nope.sql") });
+    assert.equal(missing.isError, true);
+    assert.equal(missing.text, `stdin_file not found: ${join(c.local, "nope.sql")}`);
+    const dir = await c.call("bash", { project: "staging", command: "cat", stdin_file: c.local });
+    assert.equal(dir.text, `stdin_file is not a regular file: ${c.local}`);
+    const huge = join(c.local, "huge.bin");
+    writeFileSync(huge, "");
+    execFileSync("truncate", ["-s", String(50 * 1024 * 1024 + 1), huge]);
+    assert.equal((await c.call("bash", { project: "bench", command: "cat", stdin_file: huge })).text, `stdin_file is larger than 50 MB: ${huge}`);
+    assert.match((await c.call("bash", { project: "bench", command: "cat", stdin_file: 5 })).text, /stdin_file must be a string/);
+    assert.deepEqual(c.dialogs, []);
+    // the confirm dialog names the file
+    assert.equal((await c.call("bash", { project: "staging", command: "wc -l", stdin_file: file })).text.trim(), "3");
+    assert.equal(c.dialogs.length, 1);
+    assert.equal(c.dialogs[0], `staging (guard: confirm)\nbash:\nwc -l\nstdin: ${file} (30B)`);
+    c.answer = "decline";
+    assert.match((await c.call("bash", { project: "staging", command: "cat > nope-stdin.txt", stdin_file: file })).text, /^The user declined this command on staging/);
+    assert.equal(existsSync(join(stagingApp, "nope-stdin.txt")), false);
+    // an aborted call stops the stream and the command
+    c.answer = "accept";
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 1000);
+    const t0 = Date.now();
+    await assert.rejects(c.call("bash", { project: "bench", command: "sleep 43.1; cat >/dev/null", stdin_file: big }, { signal: controller.signal }));
+    assert.ok(Date.now() - t0 < 4000);
+  } finally { await c.client.close(); }
+});
+
+t("19. guard dialog outcomes are reported as they happened", async () => {
+  const c = await start({ env: { SSH_REMOTE_ELICITATION_TIMEOUT_MS: "1500" } });
+  try {
+    await c.call("remote", { action: "add", name: "staging", ssh: "mock-staging", cwd: stagingApp, guard: "confirm" });
+    await c.call("remote", { action: "connect", name: "staging" });
+    const run = (command) => c.call("bash", { project: "staging", command });
+    c.answer = "decline";
+    assert.equal((await run("touch outcome.txt")).text, "The user declined this command on staging (guard: confirm). Do not retry; ask the user how to proceed.");
+    c.answer = "cancel";
+    const cancelled = await run("touch outcome.txt");
+    assert.equal(cancelled.isError, true);
+    assert.equal(cancelled.text, "The approval dialog for this command on staging (guard: confirm) was cancelled or could not be shown, so it did not run. Hosts that embed Claude Code (for example Paseo) and headless claude -p cancel these dialogs automatically. Do not retry; tell the user it needs approval in an interactive Claude Code session, or a relaxed guard (ssh-remote edit staging guard=).");
+    assert.match((await c.call("write", { project: "staging", file_path: "outcome.txt", content: "x" })).text, /^The approval dialog for this write on staging/);
+    c.answer = "hang";
+    const started = Date.now();
+    const timedOut = await run("touch outcome.txt");
+    assert.equal(timedOut.isError, true);
+    assert.match(timedOut.text, /^Nobody answered the approval dialog for this command on staging \(guard: confirm\) within [12] s, so it did not run\. Do not retry; ask the user how to proceed\.$/);
+    assert.ok(Date.now() - started < 8000);
+    assert.equal(existsSync(join(stagingApp, "outcome.txt")), false);
+    c.answer = "accept";
+    assert.equal((await run("echo fine")).text, "fine");
+  } finally { await c.client.close(); }
+});
+
+t("20. a cancelled or unavailable host-key dialog says so", async () => {
+  for (const options of [{ dropKnownHost: "127.0.0.1:2232" }, { dropKnownHost: "127.0.0.1:2232", elicitation: false }]) {
+    const c = await start(options);
+    try {
+      await c.call("remote", { action: "add", name: "staging", ssh: "mock-staging", cwd: stagingApp });
+      c.answer = "cancel";
+      const r = await c.call("remote", { action: "connect", name: "staging" });
+      assert.equal(r.isError, true);
+      assert.match(r.text, /Could not confirm the host key for .*: the dialog was cancelled or cannot be shown here\. Connect once from an interactive Claude Code session \(or pi\) to trust it\./);
+      assert.doesNotMatch(r.text, /was not trusted/);
+      assert.equal("127.0.0.1:2232" in JSON.parse(readFileSync(join(c.state, "ssh-remote-known-hosts.json"), "utf8")), false);
+    } finally { await c.client.close(); }
   }
 });

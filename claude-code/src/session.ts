@@ -5,6 +5,7 @@
  */
 
 import type { Client as SshClient, ClientChannel } from "ssh2";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
 import { createServer, type Server, type Socket } from "node:net";
@@ -40,12 +41,14 @@ export interface SessionProject {
   home?: string;
 }
 
-/** What a user dialog came back with; "unsupported" means the client cannot show one. */
-export type Elicited = "accept" | "decline" | "cancel" | "unsupported";
+/** What a user dialog came back with: "cancel" is a dismissed or failed dialog, "timeout" one nobody answered, "unsupported" a client that cannot show one. */
+export type Elicited = "accept" | "decline" | "cancel" | "timeout" | "unsupported";
 
 export interface SessionDeps {
   /** Shows a message with an Accept/Decline dialog (MCP elicitation). */
   elicit(message: string, signal?: AbortSignal): Promise<Elicited>;
+  /** How long `elicit` waits before answering "timeout", for the guard message (default 120). */
+  elicitationSeconds?: number;
 }
 
 interface ForwardEntry { project: string; spec: ForwardSpec; server: Server }
@@ -59,8 +62,13 @@ export const SECRETS_MESSAGE = "Claude Code can't ask for secrets (key passphras
 
 const guardBlocked = (project: string, tool: string): string =>
   `Blocked: ${project} has guard readonly, which forbids ${tool === "copy" ? "copying files into it" : tool}. Ask the user to make this change or to relax the guard (ssh-remote edit ${project} guard=).`;
+const guardWhat = (tool: string): string => tool === "bash" ? "command" : tool;
 const guardDeclined = (project: string, guard: string, tool: string): string =>
-  `The user did not approve this ${tool === "bash" ? "command" : tool} on ${project} (guard: ${guard}). Do not retry; ask the user how to proceed.`;
+  `The user declined this ${guardWhat(tool)} on ${project} (guard: ${guard}). Do not retry; ask the user how to proceed.`;
+const guardCancelled = (project: string, guard: string, tool: string): string =>
+  `The approval dialog for this ${guardWhat(tool)} on ${project} (guard: ${guard}) was cancelled or could not be shown, so it did not run. Hosts that embed Claude Code (for example Paseo) and headless claude -p cancel these dialogs automatically. Do not retry; tell the user it needs approval in an interactive Claude Code session, or a relaxed guard (ssh-remote edit ${project} guard=).`;
+const guardTimedOut = (project: string, guard: string, tool: string, seconds: number): string =>
+  `Nobody answered the approval dialog for this ${guardWhat(tool)} on ${project} (guard: ${guard}) within ${seconds} s, so it did not run. Do not retry; ask the user how to proceed.`;
 const guardCannotAsk = (project: string, guard: string, tool: string, unsafe?: string): string =>
   `${tool} on ${project} (guard: ${guard}) needs the user's approval, but this client cannot ask.${unsafe ? ` ${unsafe}` : ""} Do not retry; ask the user to run it or to relax the guard (ssh-remote edit ${project} guard=).`;
 
@@ -75,6 +83,10 @@ export function createSession(deps: SessionDeps) {
   const reconnecting = new Map<string, Promise<PoolConn>>();
   const contextCache = new Map<string, InstructionFile[]>();
   const pendingNotes: string[] = [];
+  /** What the model has been given per project (digest of instruction files + memory) and when; cleared by reset() and compaction. */
+  const delivered = new Map<string, { digest: string; at: number }>();
+  /** Connected projects whose context must be sent again with their next tool result (the conversation was compacted). */
+  const redeliver = new Set<string>();
   let generation = 0; // bumped by reset(): work that started before it must not leak into the fresh state
 
   const catalog = (): Catalog => loadCatalog(CONFIG_FILE);
@@ -119,8 +131,9 @@ export function createSession(deps: SessionDeps) {
   const uiFor = (signal?: AbortSignal): ConnectUi => ({
     confirm: async (title, message) => {
       const answer = await ask(`${title}\n${message}`, signal);
-      if (answer === "unsupported") throw new Error(`${title}: this client cannot ask the user to approve it. Trust the host once from an interactive session (for example with pi), then connect again.`);
-      return answer === "accept";
+      if (answer === "accept") return true;
+      if (answer === "decline") return false;
+      throw new Error(`Could not confirm the host key for ${firstLine(message)}: the dialog was cancelled or cannot be shown here. Connect once from an interactive Claude Code session (or pi) to trust it.`);
     },
     secret: async (label) => { throw new Error(`${label}: ${SECRETS_MESSAGE}`); },
   });
@@ -234,9 +247,54 @@ export function createSession(deps: SessionDeps) {
     return projectMemorySnapshot(MEMORY_DIR, name);
   };
 
-  /** The project's instructions and memory, appended to a connect result so they are in the transcript. */
-  const switchContextText = (rt: SessionProject): string =>
-    formatSwitchContext(rt.name, cachedInstructions(rt), memorySnapshot(rt.name, catalog().projects[rt.name]?.ssh), { fetchError: rt.contextError });
+  /** The project's instructions and memory as the model should see them now, with the digest that identifies this content. */
+  const contextNow = (rt: SessionProject): { text: string; digest: string } => {
+    const files = cachedInstructions(rt);
+    const memory = memorySnapshot(rt.name, catalog().projects[rt.name]?.ssh);
+    const digest = createHash("sha256").update(JSON.stringify({
+      files: files.map(({ path, content }) => ({ path, content })),
+      memory: memory.error === undefined ? { entries: memory.entries } : { error: memory.error },
+      fetchError: rt.contextError ?? null,
+    })).digest("hex");
+    return { text: formatSwitchContext(rt.name, files, memory, { fetchError: rt.contextError }), digest };
+  };
+
+  /** The full instructions and memory text; records what the model has been given. */
+  const switchContextText = (rt: SessionProject): string => {
+    const { text, digest } = contextNow(rt);
+    delivered.set(rt.name, { digest, at: Date.now() });
+    redeliver.delete(rt.name);
+    return text;
+  };
+
+  /** For a connect result: the full text, or one line when the model already has exactly this content. */
+  const connectContextText = (rt: SessionProject): string => {
+    const { digest } = contextNow(rt);
+    const last = delivered.get(rt.name);
+    if (last?.digest === digest) {
+      redeliver.delete(rt.name);
+      return `Project instructions and memory for ${rt.name} are unchanged since ${new Date(last.at).toISOString().slice(11, 16)} UTC (already in this conversation).`;
+    }
+    return switchContextText(rt);
+  };
+
+  /** Records the current content as delivered (a chdir result showed new instruction files). */
+  const markContextDelivered = (rt: SessionProject): void => { delivered.set(rt.name, { digest: contextNow(rt).digest, at: Date.now() }); };
+
+  /** Claude Code compacted the conversation: the model no longer has what connect results delivered. */
+  const contextCompacted = (): void => {
+    delivered.clear();
+    redeliver.clear();
+    for (const rt of projects) if (rt.connected) redeliver.add(rt.name);
+  };
+
+  /** The text to put in front of this project's next tool result after a compaction, once. */
+  const takeRedelivery = (name: string): string | undefined => {
+    const rt = redeliver.has(name) ? findSession(name) : undefined;
+    redeliver.delete(name);
+    if (!rt?.connected) return undefined;
+    return `[remote] The conversation was compacted; instructions and memory for ${name} again:\n${switchContextText(rt)}`;
+  };
 
   const describe = (rt: SessionProject, saved = catalog().projects): string =>
     `${rt.name} (${rt.parsed?.command ?? saved[rt.name]?.ssh ?? "not saved"}, ${rt.cwd})`;
@@ -278,6 +336,7 @@ export function createSession(deps: SessionDeps) {
     if (!rt && !(forgetCredentials && parsed)) throw new Error(`Project "${name}" is not in this session`);
     if (rt) {
       rt.connected = false;
+      redeliver.delete(name);
       dropContext(name);
       await stopForwards(name);
       closeIfUnused(rt.key);
@@ -291,6 +350,7 @@ export function createSession(deps: SessionDeps) {
     const rt = findSession(name);
     if (rt) {
       rt.connected = false;
+      redeliver.delete(name);
       dropContext(name);
       await stopForwards(name);
       closeIfUnused(rt.key);
@@ -479,10 +539,14 @@ export function createSession(deps: SessionDeps) {
     if (verdict === "block") throw new Error(guardBlocked(rt.name, tool));
     if (signal?.aborted) throw abortedError();
     const unsafe = guard === "readonly" && tool === "bash" ? explainUnsafe(command ?? "") : undefined;
-    const answer = await ask(`${rt.name} (guard: ${guard})\n${guardConfirmBody(tool, params, unsafe)}`, signal)
+    const stdin = typeof params.stdin === "string" ? `\nstdin: ${params.stdin}` : "";
+    const answer = await ask(`${rt.name} (guard: ${guard})\n${guardConfirmBody(tool, params, unsafe)}${stdin}`, signal)
       .catch((error) => { if (signal?.aborted) throw abortedError(); throw error; });
+    if (answer === "accept") return;
     if (answer === "unsupported") throw new Error(guardCannotAsk(rt.name, guard!, tool, unsafe));
-    if (answer !== "accept") throw new Error(guardDeclined(rt.name, guard!, tool));
+    if (answer === "decline") throw new Error(guardDeclined(rt.name, guard!, tool));
+    if (answer === "timeout") throw new Error(guardTimedOut(rt.name, guard!, tool, deps.elicitationSeconds ?? 120));
+    throw new Error(guardCancelled(rt.name, guard!, tool));
   };
 
   // ---- copy between local and projects -------------------------------------------------------------------
@@ -538,6 +602,8 @@ export function createSession(deps: SessionDeps) {
     projects.length = 0;
     pool.closeAll(); // deliberate close: onClose, and so the reconnect path, is not called
     contextCache.clear();
+    delivered.clear();
+    redeliver.clear();
     reconnecting.clear();
     pendingNotes.length = 0;
     credentials.passwords.clear();
@@ -556,7 +622,7 @@ export function createSession(deps: SessionDeps) {
 
   return {
     localCwd, claudePid, catalog, projects, findSession, requireConnected, withReconnect, resolveProject, remotePath,
-    connect, disconnect, remove, chdir, describe, switchContextText, cachedInstructions, memorySnapshot, memoryReport,
+    connect, disconnect, remove, chdir, describe, switchContextText, connectContextText, markContextDelivered, takeRedelivery, contextCompacted, cachedInstructions, memorySnapshot, memoryReport,
     forward, forwardsOf, stopForwards, persist, statusText, enforceGuard, copy, announce, takeNotes, reset, shutdown,
   };
 }

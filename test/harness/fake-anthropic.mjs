@@ -45,8 +45,11 @@ http.createServer((req, res) => {
     try { parsed = JSON.parse(body); } catch {}
     if (req.url.includes("count_tokens")) { res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify({ input_tokens: 1 })); }
     const model = parsed.model ?? "claude-fake";
-    const main = Array.isArray(parsed.tools) && parsed.tools.length > 0;
-    if (!main) return sse(res, message(model, [{ type: "text", text: "Fake title" }], "end_turn"));
+    // Compaction requests carry the tools too but must not consume a scripted step.
+    const lastText = JSON.stringify(parsed.messages?.at(-1)?.content ?? "");
+    const compaction = lastText.includes("Respond with TEXT ONLY");
+    const main = Array.isArray(parsed.tools) && parsed.tools.length > 0 && !compaction;
+    if (!main) return sse(res, message(model, [{ type: "text", text: compaction ? "<summary>Fake compaction summary.</summary>" : "Fake title" }], "end_turn"));
     const s = script.steps[step++];
     if (!s) return sse(res, message(model, [{ type: "text", text: "done" }], "end_turn"));
     const items = Array.isArray(s) ? s : [s];

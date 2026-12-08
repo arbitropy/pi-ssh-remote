@@ -2995,7 +2995,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve3.call(this, root, ref);
+      let _sch = resolve4.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -3022,7 +3022,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve3(root, ref) {
+    function resolve4(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3886,7 +3886,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve3(baseURI, relativeURI, options) {
+    function resolve4(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -4277,7 +4277,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve3,
+      resolve: resolve4,
       resolveComponent,
       equal,
       serialize,
@@ -13743,7 +13743,7 @@ var require_crypto = __commonJS({
       MAC_INFO,
       bindingAvailable: !!binding,
       init: (() => {
-        return new Promise(async (resolve3, reject) => {
+        return new Promise(async (resolve4, reject) => {
           try {
             POLY1305_WASM_MODULE = await require_poly1305()();
             POLY1305_RESULT_MALLOC = POLY1305_WASM_MODULE._malloc(16);
@@ -13755,7 +13755,7 @@ var require_crypto = __commonJS({
           } catch (ex) {
             return reject(ex);
           }
-          resolve3();
+          resolve4();
         });
       })(),
       NullCipher,
@@ -13773,7 +13773,7 @@ var require_keyParser = __commonJS({
     var {
       createDecipheriv,
       createECDH,
-      createHash,
+      createHash: createHash2,
       createHmac,
       createSign,
       createVerify,
@@ -14461,11 +14461,11 @@ ${formatted}-----END ${type} KEY-----`;
                 );
               }
               const ivSlice = bufferSlice(cipherIV, 0, 8);
-              let cipherKey = createHash("md5").update(passphrase).update(ivSlice).digest();
+              let cipherKey = createHash2("md5").update(passphrase).update(ivSlice).digest();
               while (cipherKey.length < encInfo.keyLen) {
                 cipherKey = combineBuffers(
                   cipherKey,
-                  createHash("md5").update(cipherKey).update(passphrase).update(ivSlice).digest()
+                  createHash2("md5").update(cipherKey).update(passphrase).update(ivSlice).digest()
                 );
               }
               if (cipherKey.length > encInfo.keyLen)
@@ -14630,8 +14630,8 @@ ${formatted}-----END ${type} KEY-----`;
         if (encrypted) {
           const encInfo = CIPHER_INFO[cipherName];
           let cipherKey = combineBuffers(
-            createHash("sha1").update(PPK_PP1).update(passphrase).digest(),
-            createHash("sha1").update(PPK_PP2).update(passphrase).digest()
+            createHash2("sha1").update(PPK_PP1).update(passphrase).digest(),
+            createHash2("sha1").update(PPK_PP2).update(passphrase).digest()
           );
           if (cipherKey.length > encInfo.keyLen)
             cipherKey = bufferSlice(cipherKey, 0, encInfo.keyLen);
@@ -14671,7 +14671,7 @@ ${formatted}-----END ${type} KEY-----`;
           passphrase = EMPTY_PASSPHRASE;
         const calcMAC = createHmac(
           "sha1",
-          createHash("sha1").update("putty-private-key-file-mac-key").update(passphrase).digest()
+          createHash2("sha1").update("putty-private-key-file-mac-key").update(passphrase).digest()
         ).update(macData).digest("hex");
         if (calcMAC !== mac2) {
           if (encrypted) {
@@ -15013,7 +15013,7 @@ var require_agent = __commonJS({
     "use strict";
     var { Socket } = __require("net");
     var { Duplex } = __require("stream");
-    var { resolve: resolve3 } = __require("path");
+    var { resolve: resolve4 } = __require("path");
     var { readFile } = __require("fs");
     var { execFile: execFile2, spawn } = __require("child_process");
     var { isParsedKey, parseKey } = require_keyParser();
@@ -15149,7 +15149,7 @@ var require_agent = __commonJS({
       const RET_ERR_BINSTDIN = 13;
       const RET_ERR_BINSTDOUT = 14;
       const RET_ERR_BADLEN = 15;
-      const EXEPATH = resolve3(__dirname, "..", "util/pagent.exe");
+      const EXEPATH = resolve4(__dirname, "..", "util/pagent.exe");
       const ERROR = {
         [RET_ERR_BADARGS]: new Error("Invalid pagent.exe arguments"),
         [RET_ERR_UNAVAILABLE]: new Error("Pageant is not running"),
@@ -16993,7 +16993,7 @@ var require_kex = __commonJS({
       createDiffieHellman,
       createDiffieHellmanGroup,
       createECDH,
-      createHash,
+      createHash: createHash2,
       createPublicKey,
       diffieHellman,
       generateKeyPairSync,
@@ -17419,7 +17419,7 @@ var require_kex = __commonJS({
               DISCONNECT_REASON.KEY_EXCHANGE_FAILED
             );
           }
-          const hash = createHash(this.hashName);
+          const hash = createHash2(this.hashName);
           hashString(hash, isServer ? this._remoteIdentRaw : this._identRaw);
           hashString(hash, isServer ? this._identRaw : this._remoteIdentRaw);
           hashString(hash, isServer ? this._remoteKexinit : this._kexinit);
@@ -18427,9 +18427,9 @@ var require_kex = __commonJS({
     function generateKEXVal(len, hashName, secret, exchangeHash, sessionID, char) {
       let ret;
       if (len) {
-        let digest = createHash(hashName).update(secret).update(exchangeHash).update(char).update(sessionID).digest();
+        let digest = createHash2(hashName).update(secret).update(exchangeHash).update(char).update(sessionID).digest();
         while (digest.length < len) {
-          const chunk = createHash(hashName).update(secret).update(exchangeHash).update(digest).digest();
+          const chunk = createHash2(hashName).update(secret).update(exchangeHash).update(digest).digest();
           const extended = Buffer.allocUnsafe(digest.length + chunk.length);
           extended.set(digest, 0);
           extended.set(chunk, digest.length);
@@ -23864,7 +23864,7 @@ var require_client = __commonJS({
   "node_modules/ssh2/lib/client.js"(exports, module) {
     "use strict";
     var {
-      createHash,
+      createHash: createHash2,
       getHashes,
       randomFillSync
     } = __require("crypto");
@@ -24086,7 +24086,7 @@ var require_client = __commonJS({
           }
           hostVerifier = (key, verify) => {
             if (hashAlgo)
-              key = createHash(hashAlgo).update(key).digest("hex");
+              key = createHash2(hashAlgo).update(key).digest("hex");
             const ret = hashCb(key, verify);
             if (ret !== void 0)
               verify(ret);
@@ -27388,7 +27388,7 @@ var require_lib2 = __commonJS({
 
 // claude-code/src/server.ts
 import { chmodSync, existsSync as existsSync5, mkdirSync as mkdirSync3, readFileSync as readFileSync7 } from "node:fs";
-import { basename, dirname as dirname2, isAbsolute as isAbsolute2, join as join6 } from "node:path";
+import { basename, dirname as dirname2, isAbsolute as isAbsolute2, join as join7 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // node_modules/zod/v4/core/core.js
@@ -34731,7 +34731,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
+        await new Promise((resolve4) => setTimeout(resolve4, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error2) {
@@ -34748,7 +34748,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve3, reject) => {
+    return new Promise((resolve4, reject) => {
       const earlyReject = (error2) => {
         reject(error2);
       };
@@ -34826,7 +34826,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve3(parseResult.data);
+            resolve4(parseResult.data);
           }
         } catch (error2) {
           reject(error2);
@@ -35088,12 +35088,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve3, reject) => {
+    return new Promise((resolve4, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve3, interval);
+      const timeoutId = setTimeout(resolve4, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -35969,12 +35969,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve3) => {
+    return new Promise((resolve4) => {
       const json = serializeMessage(message);
       if (this._stdout.write(json)) {
-        resolve3();
+        resolve4();
       } else {
-        this._stdout.once("drain", resolve3);
+        this._stdout.once("drain", resolve4);
       }
     });
   }
@@ -37446,7 +37446,7 @@ var RemoteExecAccumulator = class {
 };
 function execRemote(client, command, allowFailure = false, timeoutSeconds = DEFAULT_REMOTE_TIMEOUT_SECONDS) {
   const resolvedTimeout = parseRemoteTimeout(timeoutSeconds);
-  return new Promise((resolve3, reject) => {
+  return new Promise((resolve4, reject) => {
     client.exec(remoteCommandLine(command, resolvedTimeout), (error2, stream) => {
       if (error2) return reject(error2);
       const stdout = [];
@@ -37467,7 +37467,7 @@ function execRemote(client, command, allowFailure = false, timeoutSeconds = DEFA
         cleanup();
         if (locallyTimedOut || code === 124 || code === 137) reject(new Error(`Remote command timed out after ${resolvedTimeout} seconds`));
         else if (!allowFailure && code !== 0) reject(new Error(Buffer.concat(stderr).toString().trim() || `Remote command exited with code ${code}`));
-        else resolve3(Buffer.concat(stdout));
+        else resolve4(Buffer.concat(stdout));
       });
     });
   });
@@ -37476,13 +37476,13 @@ var abortedError = () => new Error("aborted");
 function untilAborted(promise, signal) {
   if (!signal) return promise;
   if (signal.aborted) return Promise.reject(abortedError());
-  return new Promise((resolve3, reject) => {
+  return new Promise((resolve4, reject) => {
     const abort = () => reject(abortedError());
     signal.addEventListener("abort", abort, { once: true });
     promise.then(
       (value) => {
         signal.removeEventListener("abort", abort);
-        resolve3(value);
+        resolve4(value);
       },
       (error2) => {
         signal.removeEventListener("abort", abort);
@@ -37493,7 +37493,7 @@ function untilAborted(promise, signal) {
 }
 function openAbortableExec(client, command, signal) {
   if (signal?.aborted) return Promise.reject(abortedError());
-  return untilAborted(new Promise((resolve3, reject) => client.exec(command, (error2, stream) => {
+  return untilAborted(new Promise((resolve4, reject) => client.exec(command, (error2, stream) => {
     if (error2) return reject(error2);
     if (signal?.aborted) {
       try {
@@ -37502,7 +37502,7 @@ function openAbortableExec(client, command, signal) {
       }
       return reject(abortedError());
     }
-    resolve3(stream);
+    resolve4(stream);
   })), signal);
 }
 function stopRemoteProcess(stream) {
@@ -37516,7 +37516,7 @@ function stopRemoteProcess(stream) {
   }
 }
 function runExecChannel(stream, timeoutSeconds, onStdout, onStderr, signal) {
-  return new Promise((resolve3, reject) => {
+  return new Promise((resolve4, reject) => {
     let timedOut = false;
     let settled = false;
     const timer = setTimeout(() => {
@@ -37539,13 +37539,13 @@ function runExecChannel(stream, timeoutSeconds, onStdout, onStderr, signal) {
     stream.on("data", onStdout);
     stream.stderr.on("data", onStderr);
     stream.once("error", (error2) => settle(() => reject(error2)));
-    stream.on("close", (code) => settle(() => signal?.aborted ? reject(abortedError()) : resolve3({ code, timedOut })));
+    stream.on("close", (code) => settle(() => signal?.aborted ? reject(abortedError()) : resolve4({ code, timedOut })));
     if (signal?.aborted) abort();
     else signal?.addEventListener("abort", abort, { once: true });
   });
 }
 function getSftp(client) {
-  return new Promise((resolve3, reject) => client.sftp((error2, sftp) => error2 ? reject(error2) : resolve3(sftp)));
+  return new Promise((resolve4, reject) => client.sftp((error2, sftp) => error2 ? reject(error2) : resolve4(sftp)));
 }
 async function withSftp(client, operation) {
   const sftp = await getSftp(client);
@@ -37555,7 +37555,7 @@ async function withSftp(client, operation) {
     sftp.end();
   }
 }
-var sftpCall = (start) => new Promise((resolve3, reject) => start((error2, result) => error2 ? reject(error2) : resolve3(result)));
+var sftpCall = (start) => new Promise((resolve4, reject) => start((error2, result) => error2 ? reject(error2) : resolve4(result)));
 var remoteTempPath = (target) => posix.join(posix.dirname(target), `.${posix.basename(target)}.pi-tmp-${randomBytes2(6).toString("hex")}`);
 async function renameOverRemote(client, sftp, temp, target) {
   try {
@@ -37726,6 +37726,7 @@ var runtimeDir = () => join4(process.env.XDG_RUNTIME_DIR || tmpdir2(), `ssh-remo
 var sessionFile = (claudePid) => join4(runtimeDir(), `${claudePid}.json`);
 
 // claude-code/src/session.ts
+import { createHash } from "node:crypto";
 import { homedir as homedir4 } from "node:os";
 import { join as join5, posix as posix4, resolve as resolve2 } from "node:path";
 import { createServer } from "node:net";
@@ -37739,7 +37740,7 @@ var import_ssh2 = __toESM(require_lib2(), 1);
 var { Client } = import_ssh2.default;
 var SSH_HANDSHAKE_TIMEOUT_MS = 3e4;
 function probeFingerprint(config2, sock) {
-  return new Promise((resolve3, reject) => {
+  return new Promise((resolve4, reject) => {
     const client = new Client();
     let settled = false;
     const fail2 = (error2) => {
@@ -37763,7 +37764,7 @@ function probeFingerprint(config2, sock) {
         if (!settled) {
           settled = true;
           clearTimeout(timer);
-          resolve3(hash);
+          resolve4(hash);
         }
         setImmediate(() => client.end());
         return false;
@@ -37777,7 +37778,7 @@ function probeFingerprint(config2, sock) {
   });
 }
 function connect(config2, authentication, fingerprint, sock) {
-  return new Promise((resolve3, reject) => {
+  return new Promise((resolve4, reject) => {
     const client = new Client();
     const options = {
       ...sock ? { sock } : {},
@@ -37791,7 +37792,7 @@ function connect(config2, authentication, fingerprint, sock) {
       hostHash: "sha256",
       hostVerifier: (hash) => hash === fingerprint
     };
-    client.once("ready", () => resolve3(client));
+    client.once("ready", () => resolve4(client));
     client.on("error", (error2) => {
       client.destroy();
       reject(error2);
@@ -37806,7 +37807,7 @@ function connect(config2, authentication, fingerprint, sock) {
   });
 }
 function jumpSocket(client, target) {
-  return new Promise((resolve3, reject) => {
+  return new Promise((resolve4, reject) => {
     let settled = false;
     const finish = (error2, stream) => {
       if (settled) {
@@ -37817,7 +37818,7 @@ function jumpSocket(client, target) {
       clearTimeout(timer);
       client.removeListener("close", onClose);
       if (error2) reject(error2);
-      else resolve3(stream);
+      else resolve4(stream);
     };
     const onClose = () => finish(new Error("SSH jump connection closed"));
     const timer = setTimeout(() => finish(new Error(`SSH jump forwarding to ${target.label} timed out`)), SSH_HANDSHAKE_TIMEOUT_MS);
@@ -39165,18 +39166,18 @@ function parseGitScriptOutput(output, delimiter) {
   return parseGitFields(fields);
 }
 function execGit(cwd, args, timeoutSeconds = GIT_TIMEOUT_SECONDS) {
-  return new Promise((resolve3, reject) => {
+  return new Promise((resolve4, reject) => {
     execFile("git", ["-C", cwd, ...args], {
       timeout: timeoutSeconds * 1e3,
       maxBuffer: 64 * 1024 * 1024,
       windowsHide: true,
       env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" }
     }, (error2, stdout) => {
-      if (!error2) return resolve3(stdout);
+      if (!error2) return resolve4(stdout);
       const failure = error2;
       if (failure.code === "ENOENT") return reject(new Error("git not installed"));
       if (failure.killed) return reject(new Error(`timed out after ${timeoutSeconds} s`));
-      resolve3(void 0);
+      resolve4(void 0);
     });
   });
 }
@@ -39372,15 +39373,15 @@ function remoteSide(key, client, sftp) {
 }
 function watchClose(stream) {
   let closed = false;
-  const event = new Promise((resolve3) => stream.once("close", () => {
+  const event = new Promise((resolve4) => stream.once("close", () => {
     closed = true;
-    resolve3();
+    resolve4();
   }));
   return (ms) => {
     if (closed) return Promise.resolve();
     let timer;
-    return Promise.race([event, new Promise((resolve3) => {
-      timer = setTimeout(resolve3, ms);
+    return Promise.race([event, new Promise((resolve4) => {
+      timer = setTimeout(resolve4, ms);
     })]).finally(() => clearTimeout(timer));
   };
 }
@@ -39457,7 +39458,10 @@ var firstLine2 = (text2) => text2.split("\n")[0] ?? text2;
 var notConnectedMessage = (name) => `Remote project "${name}" is not connected in this session; connect it first with remote(action="connect", name="${name}").`;
 var SECRETS_MESSAGE = "Claude Code can't ask for secrets (key passphrase or password). Load the key into ssh-agent (ssh-add <key>) or use key login, then connect again.";
 var guardBlocked = (project, tool) => `Blocked: ${project} has guard readonly, which forbids ${tool === "copy" ? "copying files into it" : tool}. Ask the user to make this change or to relax the guard (ssh-remote edit ${project} guard=).`;
-var guardDeclined = (project, guard, tool) => `The user did not approve this ${tool === "bash" ? "command" : tool} on ${project} (guard: ${guard}). Do not retry; ask the user how to proceed.`;
+var guardWhat = (tool) => tool === "bash" ? "command" : tool;
+var guardDeclined = (project, guard, tool) => `The user declined this ${guardWhat(tool)} on ${project} (guard: ${guard}). Do not retry; ask the user how to proceed.`;
+var guardCancelled = (project, guard, tool) => `The approval dialog for this ${guardWhat(tool)} on ${project} (guard: ${guard}) was cancelled or could not be shown, so it did not run. Hosts that embed Claude Code (for example Paseo) and headless claude -p cancel these dialogs automatically. Do not retry; tell the user it needs approval in an interactive Claude Code session, or a relaxed guard (ssh-remote edit ${project} guard=).`;
+var guardTimedOut = (project, guard, tool, seconds) => `Nobody answered the approval dialog for this ${guardWhat(tool)} on ${project} (guard: ${guard}) within ${seconds} s, so it did not run. Do not retry; ask the user how to proceed.`;
 var guardCannotAsk = (project, guard, tool, unsafe) => `${tool} on ${project} (guard: ${guard}) needs the user's approval, but this client cannot ask.${unsafe ? ` ${unsafe}` : ""} Do not retry; ask the user to run it or to relax the guard (ssh-remote edit ${project} guard=).`;
 function createSession(deps) {
   const localCwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -39469,6 +39473,8 @@ function createSession(deps) {
   const reconnecting = /* @__PURE__ */ new Map();
   const contextCache = /* @__PURE__ */ new Map();
   const pendingNotes = [];
+  const delivered = /* @__PURE__ */ new Map();
+  const redeliver = /* @__PURE__ */ new Set();
   let generation = 0;
   const catalog = () => loadCatalog(CONFIG_FILE);
   const findSession = (name) => projects.find((p) => p.name === name);
@@ -39506,8 +39512,9 @@ function createSession(deps) {
     confirm: async (title, message) => {
       const answer = await ask(`${title}
 ${message}`, signal);
-      if (answer === "unsupported") throw new Error(`${title}: this client cannot ask the user to approve it. Trust the host once from an interactive session (for example with pi), then connect again.`);
-      return answer === "accept";
+      if (answer === "accept") return true;
+      if (answer === "decline") return false;
+      throw new Error(`Could not confirm the host key for ${firstLine2(message)}: the dialog was cancelled or cannot be shown here. Connect once from an interactive Claude Code session (or pi) to trust it.`);
     },
     secret: async (label) => {
       throw new Error(`${label}: ${SECRETS_MESSAGE}`);
@@ -39614,7 +39621,46 @@ ${message}`, signal);
     }
     return projectMemorySnapshot(MEMORY_DIR, name);
   };
-  const switchContextText = (rt) => formatSwitchContext(rt.name, cachedInstructions(rt), memorySnapshot(rt.name, catalog().projects[rt.name]?.ssh), { fetchError: rt.contextError });
+  const contextNow = (rt) => {
+    const files = cachedInstructions(rt);
+    const memory = memorySnapshot(rt.name, catalog().projects[rt.name]?.ssh);
+    const digest = createHash("sha256").update(JSON.stringify({
+      files: files.map(({ path, content }) => ({ path, content })),
+      memory: memory.error === void 0 ? { entries: memory.entries } : { error: memory.error },
+      fetchError: rt.contextError ?? null
+    })).digest("hex");
+    return { text: formatSwitchContext(rt.name, files, memory, { fetchError: rt.contextError }), digest };
+  };
+  const switchContextText = (rt) => {
+    const { text: text2, digest } = contextNow(rt);
+    delivered.set(rt.name, { digest, at: Date.now() });
+    redeliver.delete(rt.name);
+    return text2;
+  };
+  const connectContextText = (rt) => {
+    const { digest } = contextNow(rt);
+    const last = delivered.get(rt.name);
+    if (last?.digest === digest) {
+      redeliver.delete(rt.name);
+      return `Project instructions and memory for ${rt.name} are unchanged since ${new Date(last.at).toISOString().slice(11, 16)} UTC (already in this conversation).`;
+    }
+    return switchContextText(rt);
+  };
+  const markContextDelivered = (rt) => {
+    delivered.set(rt.name, { digest: contextNow(rt).digest, at: Date.now() });
+  };
+  const contextCompacted = () => {
+    delivered.clear();
+    redeliver.clear();
+    for (const rt of projects) if (rt.connected) redeliver.add(rt.name);
+  };
+  const takeRedelivery = (name) => {
+    const rt = redeliver.has(name) ? findSession(name) : void 0;
+    redeliver.delete(name);
+    if (!rt?.connected) return void 0;
+    return `[remote] The conversation was compacted; instructions and memory for ${name} again:
+${switchContextText(rt)}`;
+  };
   const describe2 = (rt, saved = catalog().projects) => `${rt.name} (${rt.parsed?.command ?? saved[rt.name]?.ssh ?? "not saved"}, ${rt.cwd})`;
   const connect2 = async (name, signal) => {
     const saved = catalog();
@@ -39657,6 +39703,7 @@ ${message}`, signal);
     if (!rt && !(forgetCredentials && parsed)) throw new Error(`Project "${name}" is not in this session`);
     if (rt) {
       rt.connected = false;
+      redeliver.delete(name);
       dropContext(name);
       await stopForwards(name);
       closeIfUnused(rt.key);
@@ -39668,6 +39715,7 @@ ${message}`, signal);
     const rt = findSession(name);
     if (rt) {
       rt.connected = false;
+      redeliver.delete(name);
       dropContext(name);
       await stopForwards(name);
       closeIfUnused(rt.key);
@@ -39709,13 +39757,13 @@ ${message}`, signal);
       throw new Error(`Local port ${spec.localPort} is already forwarded for project ${existing.project}`);
     }
     const server2 = createServer((socket) => {
-      void withReconnect(rt, (client) => new Promise((resolve3, reject) => client.forwardOut("127.0.0.1", 0, spec.remoteHost, spec.remotePort, (error2, stream) => error2 ? reject(error2) : resolve3(stream)))).then((stream) => {
+      void withReconnect(rt, (client) => new Promise((resolve4, reject) => client.forwardOut("127.0.0.1", 0, spec.remoteHost, spec.remotePort, (error2, stream) => error2 ? reject(error2) : resolve4(stream)))).then((stream) => {
         socket.on("error", () => stream.close());
         stream.on("error", () => socket.destroy());
         socket.pipe(stream).pipe(socket);
       }, () => socket.destroy());
     });
-    await new Promise((resolve3, reject) => {
+    await new Promise((resolve4, reject) => {
       const onError = (error2) => {
         server2.close();
         reject(error2);
@@ -39725,7 +39773,7 @@ ${message}`, signal);
         server2.off("error", onError);
         server2.on("error", () => {
         });
-        resolve3();
+        resolve4();
       });
     });
     forwards.set(spec.localPort, { project: rt.name, spec, server: server2 });
@@ -39733,7 +39781,7 @@ ${message}`, signal);
   const stopForwards = async (name) => {
     const stopped = [...forwards.entries()].filter(([, f]) => name === void 0 || f.project === name);
     for (const [port] of stopped) forwards.delete(port);
-    await Promise.all(stopped.map(([, f]) => new Promise((resolve3) => f.server.close(() => resolve3()))));
+    await Promise.all(stopped.map(([, f]) => new Promise((resolve4) => f.server.close(() => resolve4()))));
   };
   const parsedForwardValues = (value, fallback) => {
     const values = value?.trim() ? value.trim().split(/[\s,]+/) : fallback ?? [];
@@ -39833,13 +39881,18 @@ ${message}`, signal);
     if (verdict === "block") throw new Error(guardBlocked(rt.name, tool));
     if (signal?.aborted) throw abortedError();
     const unsafe = guard === "readonly" && tool === "bash" ? explainUnsafe(command ?? "") : void 0;
+    const stdin = typeof params.stdin === "string" ? `
+stdin: ${params.stdin}` : "";
     const answer = await ask(`${rt.name} (guard: ${guard})
-${guardConfirmBody(tool, params, unsafe)}`, signal).catch((error2) => {
+${guardConfirmBody(tool, params, unsafe)}${stdin}`, signal).catch((error2) => {
       if (signal?.aborted) throw abortedError();
       throw error2;
     });
+    if (answer === "accept") return;
     if (answer === "unsupported") throw new Error(guardCannotAsk(rt.name, guard, tool, unsafe));
-    if (answer !== "accept") throw new Error(guardDeclined(rt.name, guard, tool));
+    if (answer === "decline") throw new Error(guardDeclined(rt.name, guard, tool));
+    if (answer === "timeout") throw new Error(guardTimedOut(rt.name, guard, tool, deps.elicitationSeconds ?? 120));
+    throw new Error(guardCancelled(rt.name, guard, tool));
   };
   const copy = async (fromSpec, toSpec, overwrite, signal) => {
     const from = parseCopyEndpoint(fromSpec, "from");
@@ -39888,6 +39941,8 @@ ${guardConfirmBody(tool, params, unsafe)}`, signal).catch((error2) => {
     projects.length = 0;
     pool.closeAll();
     contextCache.clear();
+    delivered.clear();
+    redeliver.clear();
     reconnecting.clear();
     pendingNotes.length = 0;
     credentials.passwords.clear();
@@ -39916,6 +39971,10 @@ ${guardConfirmBody(tool, params, unsafe)}`, signal).catch((error2) => {
     chdir,
     describe: describe2,
     switchContextText,
+    connectContextText,
+    markContextDelivered,
+    takeRedelivery,
+    contextCompacted,
     cachedInstructions,
     memorySnapshot,
     memoryReport,
@@ -39938,6 +39997,7 @@ var REMOTE_ACTIONS = ["list", "connect", "disconnect", "status", "chdir", "memor
 function serverInstructions(savedCount2) {
   return `Tools for saved remote SSH projects. Claude Code's built-in tools act only on this machine: use these tools, with project=<name>, for anything on a remote project, and never reach remote paths through local tools.
 - Sessions start with nothing connected. remote(action="list") shows saved projects; remote(action="connect", name=<exact name>) connects one and returns its AGENTS.md and CLAUDE.md instructions and memory: follow them while working there. Tools fail for projects not connected in this session.
+- Stay connected for the whole session (connections are pooled and cheap); disconnect only when the user asks.
 - Relative paths resolve against the project's directory (change it with remote action="chdir"); every bash call starts there.
 - Guards: readonly blocks write/edit and asks the user before bash that is not read-only; confirm asks before write/edit/bash. Never retry a blocked or declined call.
 - Add, edit or remove saved projects, or delete memory entries, only when the user asks. ${savedCount2} saved project(s).`;
@@ -39948,7 +40008,7 @@ function toolDescriptions(limits) {
     read: `Read a file on a connected remote project. Returns numbered lines (cat -n format), at most ${limits.readMaxLines} lines / ${formatSize(limits.readMaxBytes)} per call; page with offset (1-based line) and limit. Images are returned as images.`,
     edit: "Exact string replacement in a file on a connected remote project, like the local Edit tool: old_string must occur exactly once unless replace_all is true. Read the file first.",
     write: "Create or overwrite a file on a connected remote project (parent directories are created; the write is atomic).",
-    bash: `Run a bash command on a connected remote project, starting in its directory (cd does not persist between calls). Returns the last ${limits.execMaxLines} lines / ${formatSize(limits.execMaxBytes)} of combined stdout and stderr; when cut, the full output is saved to a local file. timeout in ms (default 120000, max 600000).`,
+    bash: `Run a bash command on a connected remote project, starting in its directory (cd does not persist between calls). Returns the last ${limits.execMaxLines} lines / ${formatSize(limits.execMaxBytes)} of combined stdout and stderr; when cut, the full output is saved to a local file. timeout in ms (default 120000, max 3600000). For file contents use read, which keeps the beginning and pages with offset.`,
     grep: "Search file contents on a connected remote project (ripgrep, or grep -r when rg is missing). Returns matching lines as file:line, up to limit matches (default 100).",
     glob: "Find files by glob pattern (for example **/*.py) on a connected remote project. Returns paths relative to path (default: the project directory)."
   };
@@ -39963,6 +40023,7 @@ var PARAM = {
   new_string: "Replacement text",
   replace_all: "Replace every occurrence",
   timeout: "Milliseconds",
+  stdin_file: "Local file streamed to the command's stdin, e.g. SQL for psql -f -",
   pattern: "Regex",
   globPattern: "Glob, e.g. **/*.py",
   glob: "Only files matching this glob",
@@ -39984,7 +40045,9 @@ var PARAM = {
 };
 
 // claude-code/src/tools.ts
-import { posix as posix5 } from "node:path";
+import { createReadStream as createReadStream2, statSync as statSync2 } from "node:fs";
+import { homedir as homedir5 } from "node:os";
+import { join as join6, posix as posix5, resolve as resolve3 } from "node:path";
 
 // src/remote-search.ts
 var GREP_DEFAULT_LIMIT = 100;
@@ -40214,9 +40277,15 @@ var MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 var MAX_EDIT_BYTES = 10 * 1024 * 1024;
 var MAX_LINE_CHARS = 2e3;
 var DEFAULT_BASH_TIMEOUT_MS = 12e4;
-var MAX_BASH_TIMEOUT_MS = 6e5;
+var MAX_BASH_TIMEOUT_MS = 36e5;
+var READ_HINT = "[For remote files, read with offset/limit keeps the beginning.]";
 var text = (value) => ({ content: [{ type: "text", text: value }] });
 var fail = (value) => ({ isError: true, content: [{ type: "text", text: value }] });
+var prependText = (result, line, separator = "\n") => {
+  const first = result.content[0];
+  if (first?.type === "text") return { ...result, content: [{ type: "text", text: `${line}${separator}${first.text}` }, ...result.content.slice(1)] };
+  return { ...result, content: [{ type: "text", text: line }, ...result.content] };
+};
 var prop = (type, description, extra = {}) => ({ type, ...description ? { description } : {}, ...extra });
 var ALWAYS_LOAD = { "anthropic/alwaysLoad": true };
 function toolList(limits) {
@@ -40251,7 +40320,7 @@ function toolList(limits) {
       description: d.bash,
       _meta: ALWAYS_LOAD,
       annotations: { destructiveHint: true },
-      inputSchema: { type: "object", required: ["project", "command"], properties: { project, command: prop("string"), timeout: prop("number", PARAM.timeout) } }
+      inputSchema: { type: "object", required: ["project", "command"], properties: { project, command: prop("string"), timeout: prop("number", PARAM.timeout), stdin_file: prop("string", PARAM.stdin_file) } }
     },
     {
       name: "read",
@@ -40442,19 +40511,83 @@ String: ${cut(oldString)}` };
   if ("error" in outcome) throw new Error(outcome.error);
   return text(`The file ${path} has been updated (${outcome.replaced} ${outcome.replaced === 1 ? "replacement" : "replacements"}).`);
 }
+function checkStdinFile(session2, value) {
+  const home = (path2) => path2 === "~" || path2.startsWith("~/") ? join6(homedir5(), path2.slice(1)) : path2;
+  const path = resolve3(session2.localCwd, home(value));
+  let stat2;
+  try {
+    stat2 = statSync2(path);
+  } catch (error2) {
+    if (error2.code === "ENOENT" || error2.code === "ENOTDIR") throw new Error(`stdin_file not found: ${path}`);
+    throw new Error(`stdin_file could not be read: ${path} (${error2.message})`);
+  }
+  if (!stat2.isFile()) throw new Error(`stdin_file is not a regular file: ${path}`);
+  if (stat2.size > MAX_COPY_BYTES) throw new Error(`stdin_file is larger than ${MAX_COPY_BYTES / 1024 / 1024} MB: ${path}`);
+  return { path, size: stat2.size };
+}
+function signalAfterEof(stream) {
+  const channel = stream;
+  const viaWritable = stream.signal.bind(stream);
+  stream.signal = (name) => {
+    viaWritable(name);
+    if (stream.writable || !channel.outgoing || !["open", "eof"].includes(channel.outgoing.state)) return;
+    try {
+      channel._client?._protocol?.signal(channel.outgoing.id, name);
+    } catch {
+    }
+  };
+}
+function streamStdin(stream, path, signal) {
+  const source = createReadStream2(path);
+  const stop = () => {
+    source.unpipe(stream);
+    source.destroy();
+  };
+  source.on("error", () => {
+    stop();
+    try {
+      stream.end();
+    } catch {
+    }
+  });
+  source.once("close", () => {
+    signal?.removeEventListener("abort", stop);
+    stream.off("close", stop);
+  });
+  stream.once("close", stop);
+  signal?.addEventListener("abort", stop, { once: true });
+  source.pipe(stream);
+}
 async function bash(session2, args, signal) {
   const rt = session2.resolveProject(args.project);
   const command = reqString(args, "command");
-  const timeout = args.timeout === void 0 ? DEFAULT_BASH_TIMEOUT_MS : args.timeout;
-  if (typeof timeout !== "number" || !(timeout > 0) || timeout > MAX_BASH_TIMEOUT_MS) throw new Error(`Invalid argument: timeout must be a number of milliseconds between 1 and ${MAX_BASH_TIMEOUT_MS}.`);
-  await session2.enforceGuard("bash", rt, { command }, signal);
+  const requested = args.timeout === void 0 ? DEFAULT_BASH_TIMEOUT_MS : args.timeout;
+  if (typeof requested !== "number" || !(requested > 0)) throw new Error("Invalid argument: timeout must be a number of milliseconds greater than 0.");
+  const clamped = requested > MAX_BASH_TIMEOUT_MS;
+  const timeout = clamped ? MAX_BASH_TIMEOUT_MS : requested;
+  const stdinValue = optString(args, "stdin_file");
+  const stdin = stdinValue?.trim() ? checkStdinFile(session2, stdinValue.trim()) : void 0;
+  try {
+    const result = await runBash(session2, rt, command, timeout, stdin, signal);
+    return clamped ? prependText(result, `[timeout clamped to ${MAX_BASH_TIMEOUT_MS} ms]`) : result;
+  } catch (error2) {
+    if (!clamped || signal?.aborted) throw error2;
+    return prependText(fail(error2 instanceof Error ? error2.message : String(error2)), `[timeout clamped to ${MAX_BASH_TIMEOUT_MS} ms]`);
+  }
+}
+async function runBash(session2, rt, command, timeout, stdin, signal) {
+  await session2.enforceGuard("bash", rt, { command, ...stdin ? { stdin: `${stdin.path} (${formatSize(stdin.size)})` } : {} }, signal);
   const seconds = Math.ceil(timeout / 1e3);
   const limits = fileLimits(session2);
   const output = new RemoteExecAccumulator(limits.execMaxLines, limits.execMaxBytes);
   let result;
   try {
-    const stream = await session2.withReconnect(rt, (client) => openAbortableExec(client, remoteCommandLine(command, seconds, rt.cwd), signal), signal);
-    result = await runExecChannel(stream, seconds, (chunk) => output.append(chunk), (chunk) => output.append(chunk), signal);
+    const line = stdin ? remoteCommandLine(command, seconds, rt.cwd) : `${remoteCommandLine(command, seconds, rt.cwd)} </dev/null`;
+    const stream = await session2.withReconnect(rt, (client) => openAbortableExec(client, line, signal), signal);
+    if (stdin) signalAfterEof(stream);
+    const finished = runExecChannel(stream, seconds, (chunk) => output.append(chunk), (chunk) => output.append(chunk), signal);
+    if (stdin) streamStdin(stream, stdin.path, signal);
+    result = await finished;
   } catch (error2) {
     output.close();
     if (signal?.aborted) return fail("Command aborted");
@@ -40463,6 +40596,8 @@ async function bash(session2, args, signal) {
   const { code, timedOut } = result;
   const done = output.finish();
   done.text = done.text.replace(/\n+$/, "");
+  if (done.truncation.truncated) done.text += `
+${READ_HINT}`;
   const hasOutput = done.truncation.totalBytes > 0;
   if (timedOut || code === 124 || code === 137) return fail(`Command timed out after ${seconds} s${hasOutput ? `
 
@@ -40596,7 +40731,7 @@ async function remote(session2, args, signal) {
       if (unavailableCwd) lines.push(`SSH remote directory unavailable: ${unavailableCwd}; connected ${name} in default directory ${rt.cwd}`);
       if (project?.guard) lines.push(`Guard: ${project.guard} (${guardMeaning(project.guard)})`);
       if (project?.note) lines.push(`Note: ${project.note}`);
-      lines.push(session2.switchContextText(rt));
+      lines.push(session2.connectContextText(rt));
       lines.push(`Memory file: ${projectMemoryPath(MEMORY_DIR, name)} (edit it with the local Edit tool only when the user asks to remember or forget something).`);
       return text(lines.join("\n"));
     }
@@ -40615,7 +40750,10 @@ async function remote(session2, args, signal) {
       const after = session2.cachedInstructions(rt);
       let extra = "";
       if (rt.contextError) extra = `Project instructions for ${rt.name} could not be refreshed for ${resolved}: ${rt.contextError}`;
-      else if (!sameInstructionPaths(before, after)) extra = after.length ? formatSwitchContext(rt.name, after, void 0) : `No project instructions found for ${resolved}.`;
+      else if (!sameInstructionPaths(before, after)) {
+        extra = after.length ? formatSwitchContext(rt.name, after, void 0) : `No project instructions found for ${resolved}.`;
+        if (after.length) session2.markContextDelivered(rt);
+      }
       return text([`${rt.name} working directory: ${resolved}`, extra].filter(Boolean).join("\n"));
     }
     case "memory": {
@@ -40670,16 +40808,25 @@ async function callTool(session2, name, args, signal) {
   const handler = Object.hasOwn(HANDLERS, name) ? HANDLERS[name] : void 0;
   if (!handler) return fail(`Unknown tool: ${name}`);
   if (args !== void 0 && (typeof args !== "object" || args === null || Array.isArray(args))) return fail("Invalid arguments: expected an object.");
+  let result;
   try {
-    return await handler(session2, args ?? {}, signal);
+    result = await handler(session2, args ?? {}, signal);
   } catch (error2) {
     if (signal?.aborted) return fail("Aborted");
-    return fail(error2 instanceof Error ? error2.message : String(error2));
+    result = fail(error2 instanceof Error ? error2.message : String(error2));
   }
+  const input = args ?? {};
+  const target = typeof input.project === "string" ? input.project : name === "remote" && typeof input.name === "string" ? input.name : void 0;
+  const again = target === void 0 ? void 0 : session2.takeRedelivery(target);
+  return again === void 0 ? result : prependText(result, again, "\n\n");
 }
 
 // claude-code/src/server.ts
-var ELICITATION_TIMEOUT_MS = 12e4;
+var DEFAULT_ELICITATION_TIMEOUT_MS = 12e4;
+var ELICITATION_TIMEOUT_MS = (() => {
+  const ms = Number(process.env.SSH_REMOTE_ELICITATION_TIMEOUT_MS);
+  return Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_ELICITATION_TIMEOUT_MS;
+})();
 var startupWarnings = migrateCatalogFile(CONFIG_FILE, MEMORY_DIR);
 try {
   const missing2 = Object.entries(loadCatalog(CONFIG_FILE).projects).filter(([name]) => !existsSync5(projectMemoryPath(MEMORY_DIR, name)));
@@ -40691,11 +40838,11 @@ function writeStatuslineLauncher() {
     const dataDir = usableDir(process.env.SSH_REMOTE_PLUGIN_DATA);
     if (!dataDir || !isAbsolute2(dataDir)) return;
     const here = dirname2(fileURLToPath(import.meta.url));
-    const cli = join6(basename(here) === "dist" ? here : join6(here, "..", "dist"), "cli.mjs");
+    const cli = join7(basename(here) === "dist" ? here : join7(here, "..", "dist"), "cli.mjs");
     const script = `#!/bin/sh
 exec node '${cli.replaceAll("'", "'\\''")}' statusline
 `;
-    const file = join6(dataDir, "statusline.sh");
+    const file = join7(dataDir, "statusline.sh");
     mkdirSync3(dataDir, { recursive: true });
     let current;
     try {
@@ -40729,15 +40876,19 @@ async function elicit(message, signal) {
       { signal, timeout: ELICITATION_TIMEOUT_MS }
     );
     return result.action;
-  } catch {
+  } catch (error2) {
     if (signal?.aborted) throw abortedError();
+    if (error2 instanceof McpError && error2.code === ErrorCode.RequestTimeout) return "timeout";
     return "cancel";
   }
 }
-var session = createSession({ elicit });
+var session = createSession({ elicit, elicitationSeconds: Math.max(1, Math.round(ELICITATION_TIMEOUT_MS / 1e3)) });
 process.on("SIGUSR1", () => {
   void session.reset().catch(() => {
   });
+});
+process.on("SIGUSR2", () => {
+  session.contextCompacted();
 });
 for (const warning of startupWarnings) session.announce(warning);
 var tools = toolList(configuredOutputLimits(loadCatalog(CONFIG_FILE)));
@@ -40757,7 +40908,7 @@ async function shutdown() {
   if (closing) return;
   closing = true;
   try {
-    await Promise.race([session.shutdown(), new Promise((resolve3) => setTimeout(resolve3, 3e3))]);
+    await Promise.race([session.shutdown(), new Promise((resolve4) => setTimeout(resolve4, 3e3))]);
   } finally {
     process.exit(0);
   }

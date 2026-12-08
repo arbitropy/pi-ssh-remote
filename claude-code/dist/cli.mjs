@@ -1219,6 +1219,7 @@ var USAGE = `Usage: ssh-remote [list]
        ssh-remote status                    (this Claude Code session's projects)
        ssh-remote statusline                (one line for Claude Code's statusLine command)
        ssh-remote reset-session             (used by the plugin's /clear hook)
+       ssh-remote reset-session --compact   (used by the plugin's compaction hook)
        ssh-remote help`;
 var UsageError = class extends Error {
 };
@@ -1320,10 +1321,10 @@ async function statusline() {
   } catch {
   }
 }
-function resetSession() {
+function resetSession(compact) {
   try {
     const session = currentSession();
-    if (session) process.kill(session.serverPid, "SIGUSR1");
+    if (session) process.kill(session.serverPid, compact ? "SIGUSR2" : "SIGUSR1");
   } catch {
   }
 }
@@ -1338,7 +1339,7 @@ async function main(argv) {
     return 0;
   }
   if (command === "reset-session") {
-    resetSession();
+    resetSession(rest.includes("--compact"));
     return 0;
   }
   const session = currentSession();

@@ -230,3 +230,25 @@ t("reset-session is silent with exit 0 without a session, without CLAUDE_PID, an
   assert.equal(r.status, 0);
   assert.equal(r.stdout + r.stderr, "");
 });
+
+t("reset-session --compact sends SIGUSR2 (not SIGUSR1) and stays silent", async () => {
+  const { env: e, xdg } = env();
+  const child = spawn(process.execPath, ["-e", 'process.on("SIGUSR1", () => console.log("RESET-MARKER")); process.on("SIGUSR2", () => { console.log("COMPACT-MARKER"); process.exit(0); }); console.log("ready"); setInterval(() => {}, 1000);'], { stdio: ["ignore", "pipe", "inherit"] });
+  after(() => child.kill());
+  let output = "";
+  child.stdout.on("data", (chunk) => { output += chunk; });
+  const until = async (check) => { for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 50)); };
+  await until(() => output.includes("ready"));
+  writeSession(xdg, 4245, { serverPid: child.pid });
+  const r = run({ ...e, CLAUDE_PID: "4245" }, ["reset-session", "--compact"]);
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout + r.stderr, "");
+  await until(() => output.includes("COMPACT-MARKER"));
+  assert.match(output, /COMPACT-MARKER/);
+  assert.doesNotMatch(output, /RESET-MARKER/);
+  assert.match(ok(e, ["help"]), /ssh-remote reset-session --compact +\(used by the plugin's compaction hook\)/);
+  // silent with exit 0 without a session too
+  const none = run({ ...e, CLAUDE_PID: "4246" }, ["reset-session", "--compact"]);
+  assert.equal(none.status, 0);
+  assert.equal(none.stdout + none.stderr, "");
+});

@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, ElicitResultSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ElicitResultSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { configuredOutputLimits, loadCatalog, migrateCatalogFile } from "../../src/catalog.ts";
 import { atomicWriteFileSync } from "../../src/atomic-write.ts";
 import { migrateMemories, projectMemoryPath, serverIdsForSsh } from "../../src/memory.ts";
@@ -16,7 +16,12 @@ import { createSession, type Elicited } from "./session.ts";
 import { serverInstructions } from "./text.ts";
 import { callTool, toolList, type ToolResult } from "./tools.ts";
 
-const ELICITATION_TIMEOUT_MS = 120_000;
+const DEFAULT_ELICITATION_TIMEOUT_MS = 120_000;
+// Overridable so tests need not wait two minutes for a dialog nobody answers.
+const ELICITATION_TIMEOUT_MS = (() => {
+  const ms = Number(process.env.SSH_REMOTE_ELICITATION_TIMEOUT_MS);
+  return Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_ELICITATION_TIMEOUT_MS;
+})();
 
 // Migrate the version 1 catalog (and per-host memory) before anything reads it; warnings go on the first tool result.
 const startupWarnings = migrateCatalogFile(CONFIG_FILE, MEMORY_DIR);
@@ -62,16 +67,19 @@ async function elicit(message: string, signal?: AbortSignal): Promise<Elicited> 
       { signal, timeout: ELICITATION_TIMEOUT_MS },
     );
     return result.action;
-  } catch {
+  } catch (error) {
     if (signal?.aborted) throw abortedError();
-    return "cancel"; // timeout, transport failure, or a client that rejected the request: never approved
+    if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) return "timeout";
+    return "cancel"; // transport failure, or a client that rejected the request (hosts that cannot show dialogs): never approved
   }
 }
 
-const session = createSession({ elicit });
+const session = createSession({ elicit, elicitationSeconds: Math.max(1, Math.round(ELICITATION_TIMEOUT_MS / 1000)) });
 // SIGUSR1 = reset (sent by `ssh-remote reset-session` from Claude Code's SessionStart hook on /clear and /resume).
-// Installed before the first session state file is written (session.persist() below): the default action of SIGUSR1 kills the process.
+// Both handlers are installed before the first session state file is written (session.persist() below): the default action of these signals kills the process.
 process.on("SIGUSR1", () => { void session.reset().catch(() => {}); });
+// SIGUSR2 = the conversation was compacted (`ssh-remote reset-session --compact` from the SessionStart hook with source `compact`): connections stay, context is sent again.
+process.on("SIGUSR2", () => { session.contextCompacted(); });
 for (const warning of startupWarnings) session.announce(warning);
 
 const tools = toolList(configuredOutputLimits(loadCatalog(CONFIG_FILE)));
