@@ -8,7 +8,8 @@ import { ensureProjectMemory, formatMemoryEntries, loadProjectMemory } from "../
 import { quote } from "../../src/shell.ts";
 import { configFile, memoryDir, stateDir } from "./paths.ts";
 import { formatSavedList, formatStatusline } from "./format.ts";
-import { readSessionState, type SessionStateFile } from "./state.ts";
+import { SESSION_RULE } from "./text.ts";
+import { pruneHookFiles, readSessionState, writeHookFile, type SessionStateFile } from "./state.ts";
 
 const USAGE = `Usage: ssh-remote [list]
        ssh-remote add NAME SSH CWD [NOTE...]
@@ -17,8 +18,7 @@ const USAGE = `Usage: ssh-remote [list]
        ssh-remote memory NAME
        ssh-remote status                    (this Claude Code session's projects)
        ssh-remote statusline                (one line for Claude Code's statusLine command)
-       ssh-remote reset-session             (used by the plugin's /clear hook)
-       ssh-remote reset-session --compact   (used by the plugin's compaction hook)
+       ssh-remote session-start             (used by the plugin's SessionStart hook)
        ssh-remote help`;
 
 class UsageError extends Error {}
@@ -128,19 +128,50 @@ async function statusline(): Promise<void> {
   } catch { /* a status line never fails loudly */ }
 }
 
-/** Tells this Claude Code session's server to reset (disconnect everything), or with `compact` that the conversation was compacted (SIGUSR2: send the context again). Silent and exit 0 whatever happens. */
-function resetSession(compact: boolean): void {
+/** Reads what Claude Code writes to a hook command's stdin, waiting at most `ms`; "" when there is none. */
+const readStdin = (ms: number): Promise<string> => new Promise((resolve) => {
+  if (process.stdin.isTTY) return resolve("");
+  let data = "";
+  const done = (): void => { clearTimeout(timer); process.stdin.destroy(); resolve(data); };
+  const timer = setTimeout(done, ms);
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => { data += chunk; });
+  process.stdin.on("end", done);
+  process.stdin.on("error", done);
+  process.stdin.resume();
+});
+
+const text = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
+
+/**
+ * The plugin's SessionStart hook (every source). Records where this Claude Code process's transcript is (the server reads it when a
+ * restarted server must find out which projects the conversation used), then tells the session's server what happened: SIGUSR1 on
+ * /clear and /resume (reset), SIGUSR2 on compaction (send the context again). Prints the rule the model gets as context.
+ * Never fails: exit 0 whatever happens.
+ */
+async function sessionStart(): Promise<void> {
   try {
-    const session = currentSession();
-    if (session) process.kill(session.serverPid, compact ? "SIGUSR2" : "SIGUSR1");
-  } catch { /* nothing to reset, or not ours to signal */ }
+    let input: Record<string, unknown> = {};
+    try { input = JSON.parse(await readStdin(1000)) ?? {}; } catch { /* missing or invalid input: nothing to record */ }
+    const pid = claudePid();
+    const source = text(input.source);
+    const transcriptPath = text(input.transcript_path);
+    if (pid) {
+      if (transcriptPath) writeHookFile({ version: 1, claudePid: pid, sessionId: text(input.session_id) ?? null, transcriptPath, source: source ?? null, at: Date.now() });
+      pruneHookFiles(pid);
+      // After the file: a reset must find the new transcript there.
+      const session = source === "clear" || source === "resume" || source === "compact" ? currentSession(pid) : undefined;
+      if (session) process.kill(session.serverPid, source === "compact" ? "SIGUSR2" : "SIGUSR1");
+    }
+  } catch { /* the hook never blocks the session */ }
+  process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: SESSION_RULE } })}\n`);
 }
 
 async function main(argv: string[]): Promise<number> {
   const [command = "list", ...rest] = argv;
   if (command === "help" || command === "--help" || command === "-h") { console.log(USAGE); return 0; }
   if (command === "statusline") { await statusline(); return 0; }
-  if (command === "reset-session") { resetSession(rest.includes("--compact")); return 0; }
+  if (command === "session-start") { await sessionStart(); return 0; }
   const session = currentSession();
   const dir = resolveStateDir(session);
   try {

@@ -112,7 +112,7 @@ var require_code = __commonJS({
     }
     exports._ = _;
     var plus = new _Code("+");
-    function str(strs, ...args) {
+    function str2(strs, ...args) {
       const expr = [safeStringify(strs[0])];
       let i = 0;
       while (i < args.length) {
@@ -123,7 +123,7 @@ var require_code = __commonJS({
       optimize(expr);
       return new _Code(expr);
     }
-    exports.str = str;
+    exports.str = str2;
     function addCodeArg(code, arg) {
       if (arg instanceof _Code)
         code.push(...arg._items);
@@ -166,7 +166,7 @@ var require_code = __commonJS({
       return;
     }
     function strConcat(c1, c2) {
-      return c2.emptyStr() ? c1 : c1.emptyStr() ? c2 : str`${c1}${c2}`;
+      return c2.emptyStr() ? c1 : c1.emptyStr() ? c2 : str2`${c1}${c2}`;
     }
     exports.strConcat = strConcat;
     function interpolate(x) {
@@ -1128,22 +1128,22 @@ var require_util = __commonJS({
       return (0, codegen_1._)`${topSchemaRef}${schemaPath}${(0, codegen_1.getProperty)(keyword)}`;
     }
     exports.schemaRefOrVal = schemaRefOrVal;
-    function unescapeFragment(str) {
-      return unescapeJsonPointer(decodeURIComponent(str));
+    function unescapeFragment(str2) {
+      return unescapeJsonPointer(decodeURIComponent(str2));
     }
     exports.unescapeFragment = unescapeFragment;
-    function escapeFragment(str) {
-      return encodeURIComponent(escapeJsonPointer(str));
+    function escapeFragment(str2) {
+      return encodeURIComponent(escapeJsonPointer(str2));
     }
     exports.escapeFragment = escapeFragment;
-    function escapeJsonPointer(str) {
-      if (typeof str == "number")
-        return `${str}`;
-      return str.replace(/~/g, "~0").replace(/\//g, "~1");
+    function escapeJsonPointer(str2) {
+      if (typeof str2 == "number")
+        return `${str2}`;
+      return str2.replace(/~/g, "~0").replace(/\//g, "~1");
     }
     exports.escapeJsonPointer = escapeJsonPointer;
-    function unescapeJsonPointer(str) {
-      return str.replace(/~1/g, "/").replace(/~0/g, "~");
+    function unescapeJsonPointer(str2) {
+      return str2.replace(/~1/g, "/").replace(/~0/g, "~");
     }
     exports.unescapeJsonPointer = unescapeJsonPointer;
     function eachItem(xs, f) {
@@ -2168,8 +2168,8 @@ var require_json_schema_traverse = __commonJS({
         post(schema, jsonPtr, rootSchema, parentJsonPtr, parentKeyword, parentSchema, keyIndex);
       }
     }
-    function escapeJsonPtr(str) {
-      return str.replace(/~/g, "~0").replace(/\//g, "~1");
+    function escapeJsonPtr(str2) {
+      return str2.replace(/~/g, "~0").replace(/\//g, "~1");
     }
   }
 });
@@ -3266,10 +3266,10 @@ var require_utils = __commonJS({
         isIPV6: true
       };
     }
-    function findToken(str, token) {
+    function findToken(str2, token) {
       let ind = 0;
-      for (let i = 0; i < str.length; i++) {
-        if (str[i] === token) ind++;
+      for (let i = 0; i < str2.length; i++) {
+        if (str2[i] === token) ind++;
       }
       return ind;
     }
@@ -4339,7 +4339,7 @@ var require_core = __commonJS({
     var util_1 = require_util();
     var $dataRefSchema = require_data();
     var uri_1 = require_uri();
-    var defaultRegExp = (str, flags) => new RegExp(str, flags);
+    var defaultRegExp = (str2, flags) => new RegExp(str2, flags);
     defaultRegExp.code = "new RegExp";
     var META_IGNORE_OPTIONS = ["removeAdditional", "useDefaults", "coerceTypes"];
     var EXT_SCOPE_NAMES = /* @__PURE__ */ new Set([
@@ -5134,16 +5134,16 @@ var require_ucs2length = __commonJS({
   "node_modules/ajv/dist/runtime/ucs2length.js"(exports) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
-    function ucs2length(str) {
-      const len = str.length;
+    function ucs2length(str2) {
+      const len = str2.length;
       let length = 0;
       let pos = 0;
       let value;
       while (pos < len) {
         length++;
-        value = str.charCodeAt(pos++);
+        value = str2.charCodeAt(pos++);
         if (value >= 55296 && value <= 56319 && pos < len) {
-          value = str.charCodeAt(pos);
+          value = str2.charCodeAt(pos);
           if ((value & 64512) === 56320)
             pos++;
         }
@@ -7026,8 +7026,8 @@ var require_formats = __commonJS({
     }
     var DATE = /^(\d\d\d\d)-(\d\d)-(\d\d)$/;
     var DAYS = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    function date3(str) {
-      const matches = DATE.exec(str);
+    function date3(str2) {
+      const matches = DATE.exec(str2);
       if (!matches)
         return false;
       const year = +matches[1];
@@ -7046,8 +7046,8 @@ var require_formats = __commonJS({
     }
     var TIME = /^(\d\d):(\d\d):(\d\d(?:\.\d+)?)(z|([+-])(\d\d)(?::?(\d\d))?)?$/i;
     function getTime(strictTimeZone) {
-      return function time3(str) {
-        const matches = TIME.exec(str);
+      return function time3(str2) {
+        const matches = TIME.exec(str2);
         if (!matches)
           return false;
         const hr = +matches[1];
@@ -7093,8 +7093,8 @@ var require_formats = __commonJS({
     var DATE_TIME_SEPARATOR = /t|\s/i;
     function getDateTime(strictTimeZone) {
       const time3 = getTime(strictTimeZone);
-      return function date_time(str) {
-        const dateTime = str.split(DATE_TIME_SEPARATOR);
+      return function date_time(str2) {
+        const dateTime = str2.split(DATE_TIME_SEPARATOR);
         return dateTime.length === 2 && date3(dateTime[0]) && time3(dateTime[1]);
       };
     }
@@ -7119,13 +7119,13 @@ var require_formats = __commonJS({
     }
     var NOT_URI_FRAGMENT = /\/|:/;
     var URI = /^(?:[a-z][a-z0-9+\-.]*:)(?:\/?\/(?:(?:[a-z0-9\-._~!$&'()*+,;=:]|%[0-9a-f]{2})*@)?(?:\[(?:(?:(?:(?:[0-9a-f]{1,4}:){6}|::(?:[0-9a-f]{1,4}:){5}|(?:[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){4}|(?:(?:[0-9a-f]{1,4}:){0,1}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){3}|(?:(?:[0-9a-f]{1,4}:){0,2}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){2}|(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?::[0-9a-f]{1,4}:|(?:(?:[0-9a-f]{1,4}:){0,4}[0-9a-f]{1,4})?::)(?:[0-9a-f]{1,4}:[0-9a-f]{1,4}|(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?))|(?:(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})?::[0-9a-f]{1,4}|(?:(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?::)|[Vv][0-9a-f]+\.[a-z0-9\-._~!$&'()*+,;=:]+)\]|(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)|(?:[a-z0-9\-._~!$&'()*+,;=]|%[0-9a-f]{2})*)(?::\d*)?(?:\/(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*|\/(?:(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})+(?:\/(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*)?|(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})+(?:\/(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*)(?:\?(?:[a-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9a-f]{2})*)?(?:#(?:[a-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9a-f]{2})*)?$/i;
-    function uri(str) {
-      return NOT_URI_FRAGMENT.test(str) && URI.test(str);
+    function uri(str2) {
+      return NOT_URI_FRAGMENT.test(str2) && URI.test(str2);
     }
     var BYTE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/gm;
-    function byte(str) {
+    function byte(str2) {
       BYTE.lastIndex = 0;
-      return BYTE.test(str);
+      return BYTE.test(str2);
     }
     var MIN_INT32 = -(2 ** 31);
     var MAX_INT32 = 2 ** 31 - 1;
@@ -7139,11 +7139,11 @@ var require_formats = __commonJS({
       return true;
     }
     var Z_ANCHOR = /[^\\]\\Z/;
-    function regex(str) {
-      if (Z_ANCHOR.test(str))
+    function regex(str2) {
+      if (Z_ANCHOR.test(str2))
         return false;
       try {
-        new RegExp(str);
+        new RegExp(str2);
         return true;
       } catch (e) {
         return false;
@@ -7498,9 +7498,9 @@ var require_reader = __commonJS({
       this._offset = o;
       if (this.length === 0)
         return retbuf ? Buffer2.alloc(0) : "";
-      var str = this._buf.slice(this._offset, this._offset + this.length);
+      var str2 = this._buf.slice(this._offset, this._offset + this.length);
       this._offset += this.length;
-      return retbuf ? str : str.toString("utf8");
+      return retbuf ? str2 : str2.toString("utf8");
     };
     Reader.prototype.readOID = function(tag) {
       if (!tag)
@@ -14287,8 +14287,8 @@ ${formatted}-----END ${type} KEY-----`;
         return keys;
       };
       const regexp = /^-----BEGIN OPENSSH PRIVATE KEY-----(?:\r\n|\n)([\s\S]+)(?:\r\n|\n)-----END OPENSSH PRIVATE KEY-----$/;
-      OpenSSH_Private.parse = (str, passphrase) => {
-        const m = regexp.exec(str);
+      OpenSSH_Private.parse = (str2, passphrase) => {
+        const m = regexp.exec(str2);
         if (m === null)
           return null;
         let ret;
@@ -14423,8 +14423,8 @@ ${formatted}-----END ${type} KEY-----`;
     OpenSSH_Old_Private.prototype = BaseKey;
     {
       const regexp = /^-----BEGIN (RSA|DSA|EC) PRIVATE KEY-----(?:\r\n|\n)((?:[^:]+:\s*[\S].*(?:\r\n|\n))*)([\s\S]+)(?:\r\n|\n)-----END (RSA|DSA|EC) PRIVATE KEY-----$/;
-      OpenSSH_Old_Private.parse = (str, passphrase) => {
-        const m = regexp.exec(str);
+      OpenSSH_Old_Private.parse = (str2, passphrase) => {
+        const m = regexp.exec(str2);
         if (m === null)
           return null;
         let privBlob = Buffer.from(m[3], "base64");
@@ -14615,8 +14615,8 @@ ${formatted}-----END ${type} KEY-----`;
       const PPK_PP1 = Buffer.from([0, 0, 0, 0]);
       const PPK_PP2 = Buffer.from([0, 0, 0, 1]);
       const regexp = /^PuTTY-User-Key-File-2: (ssh-(?:rsa|dss))\r?\nEncryption: (aes256-cbc|none)\r?\nComment: ([^\r\n]*)\r?\nPublic-Lines: \d+\r?\n([\s\S]+?)\r?\nPrivate-Lines: \d+\r?\n([\s\S]+?)\r?\nPrivate-MAC: ([^\r\n]+)/;
-      PPK_Private.parse = (str, passphrase) => {
-        const m = regexp.exec(str);
+      PPK_Private.parse = (str2, passphrase) => {
+        const m = regexp.exec(str2);
         if (m === null)
           return null;
         const cipherName = m[2];
@@ -14760,8 +14760,8 @@ ${formatted}-----END ${type} KEY-----`;
         regexp = /^(((?:ssh-(?:rsa|dss|ed25519))|ecdsa-sha2-nistp(?:256|384|521))(?:-cert-v0[01]@openssh.com)?) ([A-Z0-9a-z/+=]+)(?:$|\s+([\S].*)?)$/;
       else
         regexp = /^(((?:ssh-(?:rsa|dss))|ecdsa-sha2-nistp(?:256|384|521))(?:-cert-v0[01]@openssh.com)?) ([A-Z0-9a-z/+=]+)(?:$|\s+([\S].*)?)$/;
-      OpenSSH_Public.parse = (str) => {
-        const m = regexp.exec(str);
+      OpenSSH_Public.parse = (str2) => {
+        const m = regexp.exec(str2);
         if (m === null)
           return null;
         const fullType = m[1];
@@ -14789,8 +14789,8 @@ ${formatted}-----END ${type} KEY-----`;
       const RE_DATA = /^[A-Z0-9a-z/+=\r\n]+$/;
       const RE_HEADER = /^([\x21-\x39\x3B-\x7E]{1,64}): ((?:[^\\]*\\\r?\n)*[^\r\n]+)\r?\n/gm;
       const RE_HEADER_ENDS = /\\\r?\n/g;
-      RFC4716_Public.parse = (str) => {
-        let m = regexp.exec(str);
+      RFC4716_Public.parse = (str2) => {
+        let m = regexp.exec(str2);
         if (m === null)
           return null;
         const body = m[1];
@@ -18674,7 +18674,7 @@ var require_Protocol = __commonJS({
     var IDENT = Buffer.from(`${IDENT_RAW}\r
 `);
     var MAX_LINE_LEN = 8192;
-    var MAX_LINES = 1024;
+    var MAX_LINES2 = 1024;
     var PING_PAYLOAD = Buffer.from([
       MESSAGE.GLOBAL_REQUEST,
       // "keepalive@openssh.com"
@@ -20093,7 +20093,7 @@ var require_Protocol = __commonJS({
           }
           if (this._server)
             throw new Error("Greetings from clients not permitted");
-          if (++lines > MAX_LINES)
+          if (++lines > MAX_LINES2)
             throw new Error("Max greeting lines exceeded");
           needNL = false;
           start = p + 1;
@@ -20238,11 +20238,11 @@ ${suffix}`;
       }
     })();
     exports.ERR_OUT_OF_RANGE = class ERR_OUT_OF_RANGE extends RangeError {
-      constructor(str, range, input, replaceDefaultBoolean) {
+      constructor(str2, range, input, replaceDefaultBoolean) {
         super();
         Error.captureStackTrace(this, ERR_OUT_OF_RANGE);
         assert2(range, 'Missing "range" argument');
-        let msg = replaceDefaultBoolean ? str : `The value of "${str}" is out of range.`;
+        let msg = replaceDefaultBoolean ? str2 : `The value of "${str2}" is out of range.`;
         let received;
         if (Number.isInteger(input) && Math.abs(input) > MAX_32BIT_INT) {
           received = addNumericalSeparator(String(input));
@@ -22254,8 +22254,8 @@ var require_SFTP = __commonJS({
       "ax+": OPEN_MODE.APPEND | OPEN_MODE.CREAT | OPEN_MODE.READ | OPEN_MODE.WRITE | OPEN_MODE.EXCL,
       "xa+": OPEN_MODE.APPEND | OPEN_MODE.CREAT | OPEN_MODE.READ | OPEN_MODE.WRITE | OPEN_MODE.EXCL
     };
-    function stringToFlags(str) {
-      const flags = stringFlagMap[str];
+    function stringToFlags(str2) {
+      const flags = stringFlagMap[str2];
       return flags !== void 0 ? flags : null;
     }
     var flagsToString = (() => {
@@ -27387,8 +27387,8 @@ var require_lib2 = __commonJS({
 });
 
 // claude-code/src/server.ts
-import { chmodSync, existsSync as existsSync5, mkdirSync as mkdirSync3, readFileSync as readFileSync7 } from "node:fs";
-import { basename, dirname as dirname2, isAbsolute as isAbsolute2, join as join7 } from "node:path";
+import { chmodSync, existsSync as existsSync5, mkdirSync as mkdirSync4, readFileSync as readFileSync9 } from "node:fs";
+import { basename, dirname as dirname2, isAbsolute as isAbsolute3, join as join8 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // node_modules/zod/v4/core/core.js
@@ -27649,14 +27649,14 @@ function promiseAllObject(promisesObj) {
 }
 function randomString(length = 10) {
   const chars = "abcdefghijklmnopqrstuvwxyz";
-  let str = "";
+  let str2 = "";
   for (let i = 0; i < length; i++) {
-    str += chars[Math.floor(Math.random() * chars.length)];
+    str2 += chars[Math.floor(Math.random() * chars.length)];
   }
-  return str;
+  return str2;
 }
-function esc(str) {
-  return JSON.stringify(str);
+function esc(str2) {
+  return JSON.stringify(str2);
 }
 function slugify(input) {
   return input.toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/[\s_-]+/g, "-").replace(/^-+|-+$/g, "");
@@ -27770,8 +27770,8 @@ var primitiveTypes = /* @__PURE__ */ new Set([
   "symbol",
   "undefined"
 ]);
-function escapeRegex(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function escapeRegex(str2) {
+  return str2.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function clone(inst, def, params) {
   const cl = new inst._zod.constr(def ?? inst._zod.def);
@@ -36578,7 +36578,7 @@ function parse3(text2) {
   return configWas;
 }
 function stringify(config2) {
-  let str = "";
+  let str2 = "";
   function formatValue(value, quoted) {
     if (Array.isArray(value)) {
       let result = "";
@@ -36595,26 +36595,26 @@ function stringify(config2) {
     return `${line.param}${line.separator}${value}`;
   }
   const format = (line) => {
-    str += line.before;
+    str2 += line.before;
     if (line.type === LineType.COMMENT) {
-      str += line.content;
+      str2 += line.content;
     } else if (line.type === LineType.DIRECTIVE && REPEATABLE_DIRECTIVES.includes(line.param)) {
       (Array.isArray(line.value) ? line.value : [line.value]).forEach((value, i, values) => {
-        str += formatDirective({ ...line, value: typeof value !== "string" ? value.val : value });
+        str2 += formatDirective({ ...line, value: typeof value !== "string" ? value.val : value });
         if (i < values.length - 1)
-          str += `
+          str2 += `
 ${line.before}`;
       });
     } else if (line.type === LineType.DIRECTIVE) {
-      str += formatDirective(line);
+      str2 += formatDirective(line);
     }
-    str += line.after;
+    str2 += line.after;
     if ("config" in line) {
       line.config.forEach(format);
     }
   };
   config2.forEach(format);
-  return str;
+  return str2;
 }
 
 // src/ssh/config.ts
@@ -37074,12 +37074,12 @@ function loadCatalog(file) {
   if (raw.version === void 0) return migrateV1(raw).catalog;
   return emptyCatalog();
 }
-function saveCatalog(file, catalog) {
+function saveCatalog(file, catalog2) {
   const { raw, error: error2 } = readRaw(file);
   if (error2) throw new Error(`${file} is not valid JSON (${error2}); fix or remove it before saving`);
   if (raw && raw.version !== void 0 && raw.version !== CATALOG_VERSION) throw new Error(`${file} was written by a newer version (version ${String(raw.version)})`);
   if (raw && isV1Shape(raw) && !existsSync3(backupPath(file))) copyFileSync(file, backupPath(file));
-  const normalized = normalizeCatalog(catalog);
+  const normalized = normalizeCatalog(catalog2);
   const out = { version: CATALOG_VERSION, projects: normalized.projects };
   for (const key of SETTING_KEYS) if (normalized[key] !== void 0) out[key] = normalized[key];
   atomicWriteFileSync(file, JSON.stringify(out, null, 2) + "\n");
@@ -37090,10 +37090,10 @@ function migrateCatalogFile(file, memoryDir2) {
     const { raw, error: error2 } = readRaw(file);
     if (error2) return [`SSH remote configuration ${file} is not valid JSON (${error2}); it was left untouched and no projects are loaded`];
     if (!raw || !isV1Shape(raw)) return [];
-    const { catalog, memories } = migrateV1(raw);
+    const { catalog: catalog2, memories } = migrateV1(raw);
     warnings.push(...migrateMemories(memoryDir2, memories));
-    saveCatalog(file, catalog);
-    warnings.push(`SSH remote configuration migrated to projects (${Object.keys(catalog.projects).length}); the original is saved as ${backupPath(file)}`);
+    saveCatalog(file, catalog2);
+    warnings.push(`SSH remote configuration migrated to projects (${Object.keys(catalog2.projects).length}); the original is saved as ${backupPath(file)}`);
   } catch (error2) {
     warnings.push(`SSH remote configuration migration failed: ${error2.message}`);
   }
@@ -37139,9 +37139,9 @@ function applyProjectFields(base, fields) {
   if (!next.cwd) throw new Error("cwd is required (use ~ for the remote home directory)");
   return next;
 }
-function unknownProjectMessage(catalog, query) {
+function unknownProjectMessage(catalog2, query) {
   const needle = query.trim().toLowerCase();
-  const candidates = needle ? Object.entries(catalog.projects).filter(([name, p]) => [name, p.ssh, p.note ?? ""].some((text2) => text2.toLowerCase().includes(needle))).slice(0, 5) : [];
+  const candidates = needle ? Object.entries(catalog2.projects).filter(([name, p]) => [name, p.ssh, p.note ?? ""].some((text2) => text2.toLowerCase().includes(needle))).slice(0, 5) : [];
   if (!candidates.length) return `No remote project named "${query}". Use remote(action="list") to see saved projects.`;
   const list = candidates.map(([name, p]) => `${name} (${p.ssh}, ${p.cwd})`).join("; ");
   return `No remote project named "${query}". Did you mean: ${list}? Use the exact name.`;
@@ -37305,10 +37305,10 @@ function truncateTail(content, options = {}) {
     maxBytes
   };
 }
-function truncateStringToBytesFromEnd(str, maxBytes) {
-  const buf = Buffer.from(str, "utf-8");
+function truncateStringToBytesFromEnd(str2, maxBytes) {
+  const buf = Buffer.from(str2, "utf-8");
   if (buf.length <= maxBytes) {
-    return str;
+    return str2;
   }
   let start = buf.length - maxBytes;
   while (start < buf.length && (buf[start] & 192) === 128) {
@@ -37724,9 +37724,11 @@ var MEMORY_DIR = memoryDir(stateDir());
 var KNOWN_HOSTS_FILE = join4(stateDir(), "ssh-remote-known-hosts.json");
 var runtimeDir = () => join4(process.env.XDG_RUNTIME_DIR || tmpdir2(), `ssh-remote-claude-${process.getuid?.() ?? "user"}`);
 var sessionFile = (claudePid) => join4(runtimeDir(), `${claudePid}.json`);
+var hookFile = (claudePid) => join4(runtimeDir(), `${claudePid}.hook.json`);
 
 // claude-code/src/session.ts
 import { createHash } from "node:crypto";
+import { readFileSync as readFileSync7, statSync as statSync2 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { join as join5, posix as posix4, resolve as resolve2 } from "node:path";
 import { createServer } from "node:net";
@@ -39441,7 +39443,7 @@ async function copyFile(from, to, options) {
 }
 
 // claude-code/src/state.ts
-import { mkdirSync as mkdirSync2, readFileSync as readFileSync6, unlinkSync as unlinkSync2 } from "node:fs";
+import { mkdirSync as mkdirSync2, readdirSync, readFileSync as readFileSync6, unlinkSync as unlinkSync2 } from "node:fs";
 function writeSessionState(state) {
   mkdirSync2(runtimeDir(), { recursive: true, mode: 448 });
   atomicWriteFileSync(sessionFile(state.claudePid), JSON.stringify(state, null, 2) + "\n", 384);
@@ -39451,6 +39453,171 @@ function removeSessionState(claudePid) {
     unlinkSync2(sessionFile(claudePid));
   } catch {
   }
+}
+function readHookFile(claudePid) {
+  try {
+    const file = JSON.parse(readFileSync6(hookFile(claudePid), "utf8"));
+    return file?.version === 1 && file.claudePid === claudePid && typeof file.transcriptPath === "string" && file.transcriptPath ? file : void 0;
+  } catch {
+    return void 0;
+  }
+}
+
+// claude-code/src/text.ts
+var REMOTE_ACTIONS = ["list", "connect", "disconnect", "status", "chdir", "memory", "copy", "forward", "unforward", "forget", "add", "edit", "remove"];
+function serverInstructions(savedCount) {
+  return `Tools for saved remote SSH projects. Claude Code's built-in tools act only on this machine: use these tools, with project=<name>, for anything on a remote project, and never reach remote paths through local tools.
+- remote(action="list") shows saved projects; remote(action="connect", name=<exact name>) connects one and returns its AGENTS.md and CLAUDE.md instructions and memory: follow them while working there. A project already used in this conversation reconnects by itself when a tool names it (its instructions come back with that result); any other project needs connect first.
+- Stay connected for the whole session (connections are pooled and cheap); disconnect only when the user asks.
+- Relative paths resolve against the project's directory (change it with remote action="chdir"); every bash call starts there.
+- Guards: readonly blocks write/edit and asks the user before bash that is not read-only; confirm asks before write/edit/bash. Never retry a blocked or declined call.
+- Add, edit or remove saved projects, or delete memory entries, only when the user asks. ${savedCount} saved project(s).`;
+}
+function toolDescriptions(limits) {
+  return {
+    remote: "Manage remote SSH projects: list; connect/disconnect by exact name; status (connections plus git state of local and connected projects); chdir; memory (the project's memory file); copy one file between local:<path> and <project>:<path>; forward/unforward local ports; forget (disconnect and drop cached credentials); add/edit/remove saved projects (only when the user asks).",
+    read: `Read a file on a connected remote project. Returns numbered lines (cat -n format), at most ${limits.readMaxLines} lines / ${formatSize(limits.readMaxBytes)} per call; page with offset (1-based line) and limit. Images are returned as images.`,
+    edit: "Exact string replacement in a file on a connected remote project, like the local Edit tool: old_string must occur exactly once unless replace_all is true. Read the file first.",
+    write: "Create or overwrite a file on a connected remote project (parent directories are created; the write is atomic).",
+    bash: `Run a bash command on a connected remote project, starting in its directory (cd does not persist between calls). Returns the last ${limits.execMaxLines} lines / ${formatSize(limits.execMaxBytes)} of combined stdout and stderr; when cut, the full output is saved to a local file. timeout in ms (default 120000, max 3600000). For file contents use read, which keeps the beginning and pages with offset.`,
+    grep: "Search file contents on a connected remote project (ripgrep, or grep -r when rg is missing). Returns matching lines as file:line, up to limit matches (default 100).",
+    glob: "Find files by glob pattern (for example **/*.py) on a connected remote project. Returns paths relative to path (default: the project directory)."
+  };
+}
+var PARAM = {
+  project: "Connected remote project",
+  file_path: "Absolute, ~/ or project-relative path",
+  path: "Directory or file (default: project directory)",
+  offset: "First line, 1-based",
+  limit: "Max lines",
+  old_string: "Text to replace",
+  new_string: "Replacement text",
+  replace_all: "Replace every occurrence",
+  timeout: "Milliseconds",
+  stdin_file: "Local file streamed to the command's stdin, e.g. SQL for psql -f -",
+  pattern: "Regex",
+  globPattern: "Glob, e.g. **/*.py",
+  glob: "Only files matching this glob",
+  ignore_case: "Case-insensitive",
+  literal: "Fixed string, not regex",
+  context: "Lines around each match",
+  grepLimit: "Max matches (default 100)",
+  globLimit: "Max results (default 1000)",
+  name: "Exact project name",
+  ssh: "ssh command or target, e.g. me@host or a config alias",
+  cwd: "Remote directory (~ ok), for add, edit, chdir",
+  note: "One-line note; empty clears",
+  guard: "readonly or confirm; empty clears",
+  local: "Local checkout path for git comparison; empty clears",
+  forwards: "Space-separated LOCAL_PORT:REMOTE_HOST:REMOTE_PORT",
+  from: "copy source: local:<path> or <project>:<path>",
+  to: "copy destination file, same form",
+  overwrite: "copy: replace an existing destination"
+};
+var describeProject = (name, sshCommand, cwd) => `${name} (${sshCommand}, ${cwd})`;
+var connectedLine = (description) => `Connected ${description}`;
+var alreadyConnectedLine = (description) => description.replace(" (", " is already connected (");
+var RECONNECT_HEAD = "[remote] Reconnected ";
+var RECONNECT_TAIL = " (used earlier in this conversation).";
+var reconnectedLine = (description) => `${RECONNECT_HEAD}${description}${RECONNECT_TAIL}`;
+var reconnectedPrefix = (name) => `${RECONNECT_HEAD}${name} (`;
+var chdirLine = (name, cwd) => `${name} working directory: ${cwd}`;
+function cwdOfLine(line, name, sshCommand) {
+  const chdir = chdirLine(name, "");
+  if (line.startsWith(chdir)) return line.slice(chdir.length) || void 0;
+  const described = describeProject(name, sshCommand, "").slice(0, -1);
+  for (const prefix of [connectedLine(described), alreadyConnectedLine(described), RECONNECT_HEAD + described]) {
+    if (!line.startsWith(prefix)) continue;
+    let rest = line.slice(prefix.length);
+    if (rest.endsWith(RECONNECT_TAIL)) rest = rest.slice(0, -RECONNECT_TAIL.length);
+    return rest.length > 1 && rest.endsWith(")") ? rest.slice(0, -1) : void 0;
+  }
+  return void 0;
+}
+
+// claude-code/src/transcript.ts
+var TOOL_NAME = /^mcp__.*ssh__(remote|bash|read|edit|write|grep|glob)$/;
+var PROJECT_TOOLS = /* @__PURE__ */ new Set(["bash", "read", "edit", "write", "grep", "glob"]);
+var NAME_ACTIONS = /* @__PURE__ */ new Set(["connect", "chdir", "forward"]);
+var DROP_ACTIONS = /* @__PURE__ */ new Set(["disconnect", "forget", "remove"]);
+var str = (value) => typeof value === "string" && value ? value : void 0;
+function activeBranch(jsonl) {
+  const byUuid = /* @__PURE__ */ new Map();
+  let last;
+  for (const line of jsonl.split("\n")) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const uuid2 = str(entry?.uuid);
+    if (!uuid2) continue;
+    const link = { uuid: uuid2, parent: str(entry.parentUuid) ?? str(entry.logicalParentUuid) ?? null, ...line.includes('"tool_use"') || line.includes('"tool_result"') ? { body: entry } : {} };
+    byUuid.set(uuid2, link);
+    if (entry.isSidechain !== true) last = link;
+  }
+  const chain = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (let cur = last; cur && !seen.has(cur.uuid); cur = cur.parent ? byUuid.get(cur.parent) : void 0) {
+    seen.add(cur.uuid);
+    chain.push(cur);
+  }
+  return chain.reverse();
+}
+var resultText = (content) => typeof content === "string" ? content : Array.isArray(content) ? content.map((c) => c?.type === "text" && typeof c.text === "string" ? c.text : "").join("\n") : "";
+function usedProjects(jsonl, savedSshCommandOf) {
+  const used = /* @__PURE__ */ new Map();
+  const calls = /* @__PURE__ */ new Map();
+  const sshCommands = /* @__PURE__ */ new Map();
+  const sshCommandOf = (name) => {
+    if (!sshCommands.has(name)) sshCommands.set(name, savedSshCommandOf(name));
+    return sshCommands.get(name);
+  };
+  const use = (name, text2, leadingOnly, failed) => {
+    const ssh = name && name !== "local" ? sshCommandOf(name) : void 0;
+    if (!name || ssh === void 0) return;
+    let cwd;
+    let reconnected = false;
+    for (const line of text2.split("\n")) {
+      if (leadingOnly && !line.startsWith("[remote] ")) break;
+      if (line.startsWith(reconnectedPrefix(name))) reconnected = true;
+      cwd = cwdOfLine(line, name, ssh) ?? cwd;
+    }
+    if (failed && !reconnected) return;
+    used.set(name, { cwd: cwd ?? used.get(name)?.cwd });
+  };
+  for (const { body } of activeBranch(jsonl)) {
+    const content = body?.message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (block?.type === "tool_use" && typeof block.id === "string") {
+        const tool = TOOL_NAME.exec(String(block.name))?.[1];
+        if (tool && block.input && typeof block.input === "object") calls.set(block.id, { tool, input: block.input });
+      } else if (block?.type === "tool_result") {
+        const call = calls.get(block.tool_use_id);
+        if (!call) continue;
+        const failed = block.is_error === true;
+        const text2 = resultText(block.content);
+        const { tool, input } = call;
+        if (tool === "remote") {
+          const name = str(input.name);
+          const action = str(input.action) ?? "";
+          if (failed) continue;
+          if (name && DROP_ACTIONS.has(action)) used.delete(name);
+          else if (name && NAME_ACTIONS.has(action)) use(name, text2, false, false);
+          else if (action === "copy") {
+            for (const spec of [input.from, input.to]) {
+              const endpoint = typeof spec === "string" ? spec.slice(0, Math.max(0, spec.indexOf(":"))).trim() : "";
+              if (endpoint) use(endpoint, text2, true, false);
+            }
+          }
+        } else if (PROJECT_TOOLS.has(tool)) use(str(input.project), text2, true, failed);
+      }
+    }
+  }
+  return used;
 }
 
 // claude-code/src/session.ts
@@ -39475,13 +39642,16 @@ function createSession(deps) {
   const pendingNotes = [];
   const delivered = /* @__PURE__ */ new Map();
   const redeliver = /* @__PURE__ */ new Set();
+  const connecting = /* @__PURE__ */ new Map();
+  const intros = /* @__PURE__ */ new Map();
+  let transcriptCache;
   let generation = 0;
-  const catalog = () => loadCatalog(CONFIG_FILE);
+  const catalog2 = () => loadCatalog(CONFIG_FILE);
   const findSession = (name) => projects.find((p) => p.name === name);
   const connectedUsing = (key) => key ? projects.filter((p) => p.connected && p.key === key) : [];
   const persist = () => {
     try {
-      const saved = catalog().projects;
+      const saved = catalog2().projects;
       writeSessionState({
         version: 1,
         claudePid,
@@ -39569,7 +39739,7 @@ ${message}`, signal);
         void stopForwards(project.name);
       }
       persist();
-      announce(`Connection lost and automatic reconnection failed (${firstLine2(error2.message)}); now disconnected: ${users.map((p) => p.name).join(", ")}`);
+      announce(`Connection lost and automatic reconnection failed (${firstLine2(error2.message)}); ${users.map((p) => p.name).join(", ")} will reconnect on the next call that names them.`);
     }
   }
   const requireConnected = (rt) => {
@@ -39623,7 +39793,7 @@ ${message}`, signal);
   };
   const contextNow = (rt) => {
     const files = cachedInstructions(rt);
-    const memory = memorySnapshot(rt.name, catalog().projects[rt.name]?.ssh);
+    const memory = memorySnapshot(rt.name, catalog2().projects[rt.name]?.ssh);
     const digest = createHash("sha256").update(JSON.stringify({
       files: files.map(({ path, content }) => ({ path, content })),
       memory: memory.error === void 0 ? { entries: memory.entries } : { error: memory.error },
@@ -39652,6 +39822,7 @@ ${message}`, signal);
   const contextCompacted = () => {
     delivered.clear();
     redeliver.clear();
+    intros.clear();
     for (const rt of projects) if (rt.connected) redeliver.add(rt.name);
   };
   const takeRedelivery = (name) => {
@@ -39661,15 +39832,31 @@ ${message}`, signal);
     return `[remote] The conversation was compacted; instructions and memory for ${name} again:
 ${switchContextText(rt)}`;
   };
-  const describe2 = (rt, saved = catalog().projects) => `${rt.name} (${rt.parsed?.command ?? saved[rt.name]?.ssh ?? "not saved"}, ${rt.cwd})`;
-  const connect2 = async (name, signal) => {
-    const saved = catalog();
+  const takeIntro = (name) => {
+    const intro = intros.get(name);
+    intros.delete(name);
+    return findSession(name)?.connected ? intro : void 0;
+  };
+  const describe2 = (rt, saved = catalog2().projects) => describeProject(rt.name, rt.parsed?.command ?? saved[rt.name]?.ssh ?? "not saved", rt.cwd);
+  const connectReport = (rt, header, unavailableCwd) => {
+    const project = catalog2().projects[rt.name];
+    const lines = [header];
+    if (unavailableCwd) lines.push(`SSH remote directory unavailable: ${unavailableCwd}; connected ${rt.name} in default directory ${rt.cwd}`);
+    if (project?.guard) lines.push(`Guard: ${project.guard} (${guardMeaning(project.guard)})`);
+    if (project?.note) lines.push(`Note: ${project.note}`);
+    lines.push(connectContextText(rt));
+    lines.push(`Memory file: ${projectMemoryPath(MEMORY_DIR, rt.name)} (edit it with the local Edit tool only when the user asks to remember or forget something).`);
+    return lines.join("\n");
+  };
+  const connectNow = async (name, signal, startCwd) => {
+    const saved = catalog2();
     const project = saved.projects[name];
     if (!project) throw new Error(unknownProjectMessage(saved, name));
     const parsed = parseSshCommand(project.ssh);
     const key = poolKey(parsed);
     let rt = findSession(name);
     if (rt?.connected && rt.key === key && pool.get(key)) {
+      rt.disconnectedByRequest = void 0;
       await loadContext(rt);
       return { rt, already: true };
     }
@@ -39677,32 +39864,54 @@ ${switchContextText(rt)}`;
     const started = generation;
     try {
       const conn = await untilAborted(pool.acquire(parsed, uiFor(signal)), signal);
-      resolved = await resolveCwd(conn.client, rt?.cwd ?? project.cwd);
+      resolved = await resolveCwd(conn.client, startCwd ?? rt?.cwd ?? project.cwd);
       if (generation !== started) throw new Error("The session was reset while connecting; connect again.");
     } catch (error2) {
       if (!connectedUsing(key).length) pool.close(key);
       throw error2;
     }
     const previousKey = rt?.connected ? rt.key : void 0;
-    if (rt) Object.assign(rt, { cwd: resolved.cwd, connected: true, key, parsed, home: void 0 });
+    if (rt) Object.assign(rt, { cwd: resolved.cwd, connected: true, key, parsed, home: void 0, disconnectedByRequest: void 0 });
     else projects.push(rt = { name, cwd: resolved.cwd, connected: true, key, parsed });
     if (previousKey && previousKey !== key) closeIfUnused(previousKey);
     persist();
     await loadContext(rt);
     return { rt, already: false, unavailableCwd: resolved.unavailableCwd };
   };
+  const connectShared = (name, signal, options = {}) => {
+    const running = connecting.get(name);
+    if (running) return running;
+    const started = generation;
+    const attempt = (async () => {
+      const outcome = await connectNow(name, signal, options.cwd);
+      if (options.auto && generation === started) intros.set(name, connectReport(outcome.rt, reconnectedLine(describe2(outcome.rt)), outcome.unavailableCwd));
+      return outcome;
+    })().finally(() => {
+      if (connecting.get(name) === attempt) connecting.delete(name);
+    });
+    connecting.set(name, attempt);
+    return attempt;
+  };
+  const connect2 = async (name, signal) => {
+    const { rt, already, unavailableCwd } = await connectShared(name, signal);
+    return connectReport(rt, already ? alreadyConnectedLine(describe2(rt)) : connectedLine(describe2(rt)), unavailableCwd);
+  };
   const disconnect = async (name, forgetCredentials = false) => {
-    const rt = findSession(name);
+    let rt = findSession(name);
+    const saved = catalog2().projects[name];
     const parsed = rt?.parsed ?? (() => {
       try {
-        return parseSshCommand(catalog().projects[name]?.ssh ?? "");
+        return parseSshCommand(saved?.ssh ?? "");
       } catch {
         return void 0;
       }
     })();
-    if (!rt && !(forgetCredentials && parsed)) throw new Error(`Project "${name}" is not in this session`);
+    if (!rt && !(forgetCredentials && parsed) && !saved) throw new Error(`Project "${name}" is not in this session`);
+    if (!rt && saved) projects.push(rt = { name, cwd: saved.cwd, connected: false });
     if (rt) {
       rt.connected = false;
+      rt.disconnectedByRequest = true;
+      intros.delete(name);
       redeliver.delete(name);
       dropContext(name);
       await stopForwards(name);
@@ -39715,6 +39924,7 @@ ${switchContextText(rt)}`;
     const rt = findSession(name);
     if (rt) {
       rt.connected = false;
+      intros.delete(name);
       redeliver.delete(name);
       dropContext(name);
       await stopForwards(name);
@@ -39732,14 +39942,43 @@ ${switchContextText(rt)}`;
     await loadContext(rt);
     return resolved;
   };
-  const resolveProject = (value) => {
+  const usedInConversation = () => {
+    const saved = catalog2().projects;
+    const ssh = (name) => {
+      try {
+        return saved[name] ? parseSshCommand(saved[name].ssh).command : void 0;
+      } catch {
+        return void 0;
+      }
+    };
+    try {
+      const path = readHookFile(claudePid)?.transcriptPath;
+      if (!path) return /* @__PURE__ */ new Map();
+      const { size, mtimeMs } = statSync2(path);
+      const cache = transcriptCache;
+      if (cache?.path === path && cache.size === size && cache.mtimeMs === mtimeMs) return cache.used;
+      const used = usedProjects(readFileSync7(path, "utf8"), ssh);
+      transcriptCache = { path, size, mtimeMs, used };
+      return used;
+    } catch {
+      return /* @__PURE__ */ new Map();
+    }
+  };
+  const ensureProject = async (value, signal) => {
     if (typeof value !== "string" || !value.trim()) throw new Error("project is required: the name of a remote project connected in this session.");
     if (value === "local") throw new Error(`"local" is this machine; use Claude Code's own tools for local files and commands.`);
     const rt = findSession(value);
     if (rt?.connected) return rt;
-    const saved = catalog();
-    if (rt || saved.projects[value]) throw new Error(notConnectedMessage(value));
-    throw new Error(unknownProjectMessage(saved, value));
+    const saved = catalog2();
+    if (!saved.projects[value]) throw new Error(rt ? notConnectedMessage(value) : unknownProjectMessage(saved, value));
+    const used = rt ? void 0 : usedInConversation().get(value);
+    if (rt ? rt.disconnectedByRequest : !used) throw new Error(notConnectedMessage(value));
+    try {
+      return (await connectShared(value, signal, { cwd: used?.cwd, auto: true })).rt;
+    } catch (error2) {
+      if (signal?.aborted) throw error2;
+      throw new Error(`Could not reconnect ${value}, which was used earlier in this conversation: ${error2.message}`);
+    }
   };
   const remotePath = async (rt, path) => {
     const normalized = path.replace(/^@/, "");
@@ -39790,7 +40029,7 @@ ${switchContextText(rt)}`;
   };
   const forward = async (rt, mappings) => {
     requireConnected(rt);
-    const values = parsedForwardValues(mappings, catalog().projects[rt.name]?.forwards);
+    const values = parsedForwardValues(mappings, catalog2().projects[rt.name]?.forwards);
     if (!values.length) throw new Error(`No port mappings given and project ${rt.name} has none saved; pass LOCAL_PORT:REMOTE_HOST:REMOTE_PORT or set forwards with edit`);
     const started = [];
     const failures = [];
@@ -39834,7 +40073,7 @@ ${switchContextText(rt)}`;
   };
   const gitStatusLines = async (signal) => {
     try {
-      const saved = catalog().projects;
+      const saved = catalog2().projects;
       const connected = projects.filter((p) => p.connected);
       const sessionRepo = resolve2(localCwd);
       const linkLabels = /* @__PURE__ */ new Map();
@@ -39862,7 +40101,7 @@ ${switchContextText(rt)}`;
     }
   };
   const statusText = async (signal) => {
-    const saved = catalog().projects;
+    const saved = catalog2().projects;
     const lines = [];
     if (!projects.length) lines.push("Nothing connected in this session.");
     for (const rt of projects) {
@@ -39874,7 +40113,7 @@ ${switchContextText(rt)}`;
     return [...lines, ...await gitStatusLines(signal)].join("\n");
   };
   const enforceGuard = async (tool, rt, params, signal) => {
-    const guard = catalog().projects[rt.name]?.guard;
+    const guard = catalog2().projects[rt.name]?.guard;
     const command = typeof params.command === "string" ? params.command : void 0;
     const verdict = guardVerdict(guard, tool, command);
     if (verdict === "allow") return;
@@ -39897,10 +40136,10 @@ ${guardConfirmBody(tool, params, unsafe)}${stdin}`, signal).catch((error2) => {
   const copy = async (fromSpec, toSpec, overwrite, signal) => {
     const from = parseCopyEndpoint(fromSpec, "from");
     const to = parseCopyEndpoint(toSpec, "to");
-    const endpoint = (name) => name === "local" ? void 0 : resolveProject(name);
-    const fromRt = endpoint(from.project);
-    const toRt = endpoint(to.project);
-    if (toRt && guardVerdict(catalog().projects[toRt.name]?.guard, "copy") === "block") throw new Error(guardBlocked(toRt.name, "copy"));
+    const endpoint = async (name) => name === "local" ? void 0 : ensureProject(name, signal);
+    const fromRt = await endpoint(from.project);
+    const toRt = await endpoint(to.project);
+    if (toRt && guardVerdict(catalog2().projects[toRt.name]?.guard, "copy") === "block") throw new Error(guardBlocked(toRt.name, "copy"));
     const fromLabel = `${from.project}:${from.path}`;
     const toLabel = `${to.project}:${to.path}`;
     const withSide = async (rt, use) => {
@@ -39944,6 +40183,9 @@ ${guardConfirmBody(tool, params, unsafe)}${stdin}`, signal).catch((error2) => {
     delivered.clear();
     redeliver.clear();
     reconnecting.clear();
+    connecting.clear();
+    intros.clear();
+    transcriptCache = void 0;
     pendingNotes.length = 0;
     credentials.passwords.clear();
     credentials.keyPassphrases.clear();
@@ -39958,12 +40200,12 @@ ${guardConfirmBody(tool, params, unsafe)}${stdin}`, signal).catch((error2) => {
   return {
     localCwd,
     claudePid,
-    catalog,
+    catalog: catalog2,
     projects,
     findSession,
     requireConnected,
     withReconnect,
-    resolveProject,
+    ensureProject,
     remotePath,
     connect: connect2,
     disconnect,
@@ -39973,6 +40215,7 @@ ${guardConfirmBody(tool, params, unsafe)}${stdin}`, signal).catch((error2) => {
     switchContextText,
     connectContextText,
     markContextDelivered,
+    takeIntro,
     takeRedelivery,
     contextCompacted,
     cachedInstructions,
@@ -39992,62 +40235,34 @@ ${guardConfirmBody(tool, params, unsafe)}${stdin}`, signal).catch((error2) => {
   };
 }
 
-// claude-code/src/text.ts
-var REMOTE_ACTIONS = ["list", "connect", "disconnect", "status", "chdir", "memory", "copy", "forward", "unforward", "forget", "add", "edit", "remove"];
-function serverInstructions(savedCount2) {
-  return `Tools for saved remote SSH projects. Claude Code's built-in tools act only on this machine: use these tools, with project=<name>, for anything on a remote project, and never reach remote paths through local tools.
-- Sessions start with nothing connected. remote(action="list") shows saved projects; remote(action="connect", name=<exact name>) connects one and returns its AGENTS.md and CLAUDE.md instructions and memory: follow them while working there. Tools fail for projects not connected in this session.
-- Stay connected for the whole session (connections are pooled and cheap); disconnect only when the user asks.
-- Relative paths resolve against the project's directory (change it with remote action="chdir"); every bash call starts there.
-- Guards: readonly blocks write/edit and asks the user before bash that is not read-only; confirm asks before write/edit/bash. Never retry a blocked or declined call.
-- Add, edit or remove saved projects, or delete memory entries, only when the user asks. ${savedCount2} saved project(s).`;
-}
-function toolDescriptions(limits) {
-  return {
-    remote: "Manage remote SSH projects: list; connect/disconnect by exact name; status (connections plus git state of local and connected projects); chdir; memory (the project's memory file); copy one file between local:<path> and <project>:<path>; forward/unforward local ports; forget (disconnect and drop cached credentials); add/edit/remove saved projects (only when the user asks).",
-    read: `Read a file on a connected remote project. Returns numbered lines (cat -n format), at most ${limits.readMaxLines} lines / ${formatSize(limits.readMaxBytes)} per call; page with offset (1-based line) and limit. Images are returned as images.`,
-    edit: "Exact string replacement in a file on a connected remote project, like the local Edit tool: old_string must occur exactly once unless replace_all is true. Read the file first.",
-    write: "Create or overwrite a file on a connected remote project (parent directories are created; the write is atomic).",
-    bash: `Run a bash command on a connected remote project, starting in its directory (cd does not persist between calls). Returns the last ${limits.execMaxLines} lines / ${formatSize(limits.execMaxBytes)} of combined stdout and stderr; when cut, the full output is saved to a local file. timeout in ms (default 120000, max 3600000). For file contents use read, which keeps the beginning and pages with offset.`,
-    grep: "Search file contents on a connected remote project (ripgrep, or grep -r when rg is missing). Returns matching lines as file:line, up to limit matches (default 100).",
-    glob: "Find files by glob pattern (for example **/*.py) on a connected remote project. Returns paths relative to path (default: the project directory)."
+// claude-code/src/startup-log.ts
+import { appendFileSync, mkdirSync as mkdirSync3, readFileSync as readFileSync8 } from "node:fs";
+import { isAbsolute as isAbsolute2, join as join6 } from "node:path";
+var MAX_LINES = 400;
+var KEEP_LINES = 200;
+function createStartupLog(version2) {
+  const dir = usableDir(process.env.SSH_REMOTE_PLUGIN_DATA);
+  const file = dir && isAbsolute2(dir) ? join6(dir, "startup.log") : void 0;
+  return (event, fields = {}) => {
+    if (!file) return;
+    try {
+      const parts = [(/* @__PURE__ */ new Date()).toISOString(), event, `pid=${process.pid}`, `ppid=${process.ppid}`, `session=${process.env.CLAUDE_CODE_SESSION_ID || "-"}`, `version=${version2}`, `uptime_ms=${Math.round(process.uptime() * 1e3)}`];
+      for (const [key, value] of Object.entries(fields)) parts.push(`${key}=${value}`);
+      mkdirSync3(dir, { recursive: true });
+      appendFileSync(file, `${parts.join(" ")}
+`, { mode: 384 });
+      const lines = readFileSync8(file, "utf8").split("\n").filter(Boolean);
+      if (lines.length > MAX_LINES) atomicWriteFileSync(file, `${lines.slice(-KEEP_LINES).join("\n")}
+`, 384);
+    } catch {
+    }
   };
 }
-var PARAM = {
-  project: "Connected remote project",
-  file_path: "Absolute, ~/ or project-relative path",
-  path: "Directory or file (default: project directory)",
-  offset: "First line, 1-based",
-  limit: "Max lines",
-  old_string: "Text to replace",
-  new_string: "Replacement text",
-  replace_all: "Replace every occurrence",
-  timeout: "Milliseconds",
-  stdin_file: "Local file streamed to the command's stdin, e.g. SQL for psql -f -",
-  pattern: "Regex",
-  globPattern: "Glob, e.g. **/*.py",
-  glob: "Only files matching this glob",
-  ignore_case: "Case-insensitive",
-  literal: "Fixed string, not regex",
-  context: "Lines around each match",
-  grepLimit: "Max matches (default 100)",
-  globLimit: "Max results (default 1000)",
-  name: "Exact project name",
-  ssh: "ssh command or target, e.g. me@host or a config alias",
-  cwd: "Remote directory (~ ok), for add, edit, chdir",
-  note: "One-line note; empty clears",
-  guard: "readonly or confirm; empty clears",
-  local: "Local checkout path for git comparison; empty clears",
-  forwards: "Space-separated LOCAL_PORT:REMOTE_HOST:REMOTE_PORT",
-  from: "copy source: local:<path> or <project>:<path>",
-  to: "copy destination file, same form",
-  overwrite: "copy: replace an existing destination"
-};
 
 // claude-code/src/tools.ts
-import { createReadStream as createReadStream2, statSync as statSync2 } from "node:fs";
+import { createReadStream as createReadStream2, statSync as statSync3 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { join as join6, posix as posix5, resolve as resolve3 } from "node:path";
+import { join as join7, posix as posix5, resolve as resolve3 } from "node:path";
 
 // src/remote-search.ts
 var GREP_DEFAULT_LIMIT = 100;
@@ -40409,7 +40624,7 @@ case "$m" in
   text/*|*/json|*/ld+json|*/xml|*/javascript|*/x-sh|*/x-shellscript|*/x-empty|unknown) sed -n '${start},${end}p' "$p" | head -c ${transferBytes} ;;
 esac`;
 async function read(session2, args, signal) {
-  const rt = session2.resolveProject(args.project);
+  const rt = await session2.ensureProject(args.project, signal);
   const filePath = reqString(args, "file_path");
   const offset = optInt(args, "offset", 1);
   const limit = optInt(args, "limit", 1);
@@ -40446,7 +40661,7 @@ async function readImage(session2, rt, path, mimeType, signal) {
   return { content: [{ type: "image", data: data.toString("base64"), mimeType }] };
 }
 async function write(session2, args, signal) {
-  const rt = session2.resolveProject(args.project);
+  const rt = await session2.ensureProject(args.project, signal);
   const filePath = reqString(args, "file_path");
   const content = reqString(args, "content");
   await session2.enforceGuard("write", rt, { path: filePath, content }, signal);
@@ -40469,7 +40684,7 @@ var countOccurrences = (haystack, needle) => {
 var toCrlf = (value) => value.replace(/\r?\n/g, "\r\n");
 var cut = (value) => value.slice(0, 200);
 async function edit(session2, args, signal) {
-  const rt = session2.resolveProject(args.project);
+  const rt = await session2.ensureProject(args.project, signal);
   const filePath = reqString(args, "file_path");
   const oldString = reqString(args, "old_string");
   const newString = reqString(args, "new_string");
@@ -40512,11 +40727,11 @@ String: ${cut(oldString)}` };
   return text(`The file ${path} has been updated (${outcome.replaced} ${outcome.replaced === 1 ? "replacement" : "replacements"}).`);
 }
 function checkStdinFile(session2, value) {
-  const home = (path2) => path2 === "~" || path2.startsWith("~/") ? join6(homedir5(), path2.slice(1)) : path2;
+  const home = (path2) => path2 === "~" || path2.startsWith("~/") ? join7(homedir5(), path2.slice(1)) : path2;
   const path = resolve3(session2.localCwd, home(value));
   let stat2;
   try {
-    stat2 = statSync2(path);
+    stat2 = statSync3(path);
   } catch (error2) {
     if (error2.code === "ENOENT" || error2.code === "ENOTDIR") throw new Error(`stdin_file not found: ${path}`);
     throw new Error(`stdin_file could not be read: ${path} (${error2.message})`);
@@ -40559,7 +40774,7 @@ function streamStdin(stream, path, signal) {
   source.pipe(stream);
 }
 async function bash(session2, args, signal) {
-  const rt = session2.resolveProject(args.project);
+  const rt = await session2.ensureProject(args.project, signal);
   const command = reqString(args, "command");
   const requested = args.timeout === void 0 ? DEFAULT_BASH_TIMEOUT_MS : args.timeout;
   if (typeof requested !== "number" || !(requested > 0)) throw new Error("Invalid argument: timeout must be a number of milliseconds greater than 0.");
@@ -40622,7 +40837,7 @@ async function captureScript(session2, rt, script, cwd, signal) {
   return output;
 }
 async function grep(session2, args, signal) {
-  const rt = session2.resolveProject(args.project);
+  const rt = await session2.ensureProject(args.project, signal);
   const pattern = reqString(args, "pattern");
   if (!pattern) throw new Error("Invalid argument: pattern must not be empty.");
   const params = {
@@ -40690,7 +40905,7 @@ async function grep(session2, args, signal) {
   return { content: limited.content };
 }
 async function glob2(session2, args, signal) {
-  const rt = session2.resolveProject(args.project);
+  const rt = await session2.ensureProject(args.project, signal);
   const pattern = reqString(args, "pattern");
   if (!pattern) throw new Error("Invalid argument: pattern must not be empty.");
   const limit = optInt(args, "limit", 1) ?? FIND_DEFAULT_LIMIT;
@@ -40713,27 +40928,19 @@ async function remote(session2, args, signal) {
     local: optString(args, "local"),
     forwards: optString(args, "forwards")
   };
-  const catalog = session2.catalog();
+  const catalog2 = session2.catalog();
   const need = (what) => {
     if (!name) throw new Error(`${action} requires ${what}`);
     return name;
   };
   switch (action) {
     case "list":
-      return text(formatSavedList(catalog.projects, (saved) => session2.findSession(saved)));
+      return text(formatSavedList(catalog2.projects, (saved) => session2.findSession(saved)));
     case "status":
       return text(await session2.statusText(signal));
     case "connect": {
       need("name");
-      const { rt, already, unavailableCwd } = await session2.connect(name, signal);
-      const project = session2.catalog().projects[name];
-      const lines = [already ? session2.describe(rt).replace(" (", " is already connected (") : `Connected ${session2.describe(rt)}`];
-      if (unavailableCwd) lines.push(`SSH remote directory unavailable: ${unavailableCwd}; connected ${name} in default directory ${rt.cwd}`);
-      if (project?.guard) lines.push(`Guard: ${project.guard} (${guardMeaning(project.guard)})`);
-      if (project?.note) lines.push(`Note: ${project.note}`);
-      lines.push(session2.connectContextText(rt));
-      lines.push(`Memory file: ${projectMemoryPath(MEMORY_DIR, name)} (edit it with the local Edit tool only when the user asks to remember or forget something).`);
-      return text(lines.join("\n"));
+      return text(await session2.connect(name, signal));
     }
     case "disconnect":
       await session2.disconnect(need("name"));
@@ -40744,7 +40951,7 @@ async function remote(session2, args, signal) {
     case "chdir": {
       need("name");
       if (!fields.cwd) throw new Error("cwd is required for chdir");
-      const rt = session2.resolveProject(name);
+      const rt = await session2.ensureProject(name, signal);
       const before = session2.cachedInstructions(rt);
       const resolved = await session2.chdir(rt, fields.cwd);
       const after = session2.cachedInstructions(rt);
@@ -40754,12 +40961,12 @@ async function remote(session2, args, signal) {
         extra = after.length ? formatSwitchContext(rt.name, after, void 0) : `No project instructions found for ${resolved}.`;
         if (after.length) session2.markContextDelivered(rt);
       }
-      return text([`${rt.name} working directory: ${resolved}`, extra].filter(Boolean).join("\n"));
+      return text([chdirLine(rt.name, resolved), extra].filter(Boolean).join("\n"));
     }
     case "memory": {
       need("name");
-      const project = catalog.projects[name];
-      if (!project) throw new Error(unknownProjectMessage(catalog, name));
+      const project = catalog2.projects[name];
+      if (!project) throw new Error(unknownProjectMessage(catalog2, name));
       const { path, entries } = session2.memoryReport(name, project.ssh);
       return text(`Memory for ${name}: ${path}
 ${formatMemoryEntries(entries)}
@@ -40769,36 +40976,36 @@ Edit this local JSON file with Claude Code's Read/Edit tools: {"project":"${name
       return text(await session2.copy(args.from, args.to, optBool(args, "overwrite") === true, signal));
     case "forward":
       need("name");
-      return text(await session2.forward(session2.resolveProject(name), fields.forwards));
+      return text(await session2.forward(await session2.ensureProject(name, signal), fields.forwards));
     case "unforward":
       await session2.stopForwards(name || void 0);
       return text(name ? `Closed port forwards for ${name}.` : "Closed all port forwards.");
     case "add": {
       const added = validateProjectName(args.name);
-      if (catalog.projects[added]) throw new Error(`Project "${added}" already exists; use action "edit" to change it`);
+      if (catalog2.projects[added]) throw new Error(`Project "${added}" already exists; use action "edit" to change it`);
       if (!fields.ssh || !fields.cwd) throw new Error("add requires name, ssh, and cwd");
       const project = applyProjectFields(void 0, fields);
-      catalog.projects[added] = project;
-      saveCatalog(CONFIG_FILE, catalog);
+      catalog2.projects[added] = project;
+      saveCatalog(CONFIG_FILE, catalog2);
       session2.persist();
       return text(`Saved remote project ${added} (${project.ssh}, ${project.cwd}). Not connected; connect with remote(action="connect", name="${added}").`);
     }
     case "edit": {
-      const existing = catalog.projects[name];
-      if (!existing) throw new Error(unknownProjectMessage(catalog, name));
+      const existing = catalog2.projects[name];
+      if (!existing) throw new Error(unknownProjectMessage(catalog2, name));
       if (!Object.values(fields).some((value) => value !== void 0)) throw new Error("edit needs at least one of ssh, cwd, note, guard, local, forwards");
       const updated = applyProjectFields(existing, fields);
       if (updated.ssh !== existing.ssh && session2.findSession(name)?.connected) throw new Error(`Project ${name} is connected; disconnect it before changing ssh`);
-      catalog.projects[name] = updated;
-      saveCatalog(CONFIG_FILE, catalog);
+      catalog2.projects[name] = updated;
+      saveCatalog(CONFIG_FILE, catalog2);
       session2.persist();
       return text(`Updated remote project ${name} (${updated.ssh}, ${updated.cwd}).`);
     }
     default: {
-      if (!catalog.projects[need("name")]) throw new Error(unknownProjectMessage(catalog, name));
+      if (!catalog2.projects[need("name")]) throw new Error(unknownProjectMessage(catalog2, name));
       await session2.remove(name);
-      delete catalog.projects[name];
-      saveCatalog(CONFIG_FILE, catalog);
+      delete catalog2.projects[name];
+      saveCatalog(CONFIG_FILE, catalog2);
       return text(`Removed remote project ${name}; its memory file was kept.`);
     }
   }
@@ -40815,38 +41022,57 @@ async function callTool(session2, name, args, signal) {
     if (signal?.aborted) return fail("Aborted");
     result = fail(error2 instanceof Error ? error2.message : String(error2));
   }
-  const input = args ?? {};
-  const target = typeof input.project === "string" ? input.project : name === "remote" && typeof input.name === "string" ? input.name : void 0;
-  const again = target === void 0 ? void 0 : session2.takeRedelivery(target);
-  return again === void 0 ? result : prependText(result, again, "\n\n");
+  const prefixes = projectsNamed(name, args ?? {}).map((project) => session2.takeIntro(project) ?? session2.takeRedelivery(project)).filter((prefix) => prefix !== void 0);
+  return prefixes.length ? prependText(result, prefixes.join("\n\n"), "\n\n") : result;
+}
+function projectsNamed(tool, input) {
+  if (typeof input.project === "string") return [input.project];
+  if (tool !== "remote") return [];
+  const names = typeof input.name === "string" ? [input.name] : [];
+  if (input.action === "copy") {
+    for (const [spec, param] of [[input.from, "from"], [input.to, "to"]]) {
+      try {
+        names.push(parseCopyEndpoint(spec, param).project);
+      } catch {
+      }
+    }
+  }
+  return [...new Set(names)];
 }
 
 // claude-code/src/server.ts
+var startupLog = createStartupLog(package_default.version);
+startupLog("start");
+var elapsed = (since) => Math.round(performance.now() - since);
 var DEFAULT_ELICITATION_TIMEOUT_MS = 12e4;
 var ELICITATION_TIMEOUT_MS = (() => {
   const ms = Number(process.env.SSH_REMOTE_ELICITATION_TIMEOUT_MS);
   return Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_ELICITATION_TIMEOUT_MS;
 })();
+var migrateStarted = performance.now();
 var startupWarnings = migrateCatalogFile(CONFIG_FILE, MEMORY_DIR);
+var migrateMs = elapsed(migrateStarted);
+var catalogStarted = performance.now();
+var catalog;
 try {
-  const missing2 = Object.entries(loadCatalog(CONFIG_FILE).projects).filter(([name]) => !existsSync5(projectMemoryPath(MEMORY_DIR, name)));
-  startupWarnings.push(...migrateMemories(MEMORY_DIR, missing2.map(([name, project]) => ({ name, serverIds: serverIdsForSsh(project.ssh) }))));
+  catalog = loadCatalog(CONFIG_FILE);
 } catch {
 }
+var catalogMs = elapsed(catalogStarted);
 function writeStatuslineLauncher() {
   try {
     const dataDir = usableDir(process.env.SSH_REMOTE_PLUGIN_DATA);
-    if (!dataDir || !isAbsolute2(dataDir)) return;
+    if (!dataDir || !isAbsolute3(dataDir)) return;
     const here = dirname2(fileURLToPath(import.meta.url));
-    const cli = join7(basename(here) === "dist" ? here : join7(here, "..", "dist"), "cli.mjs");
+    const cli = join8(basename(here) === "dist" ? here : join8(here, "..", "dist"), "cli.mjs");
     const script = `#!/bin/sh
 exec node '${cli.replaceAll("'", "'\\''")}' statusline
 `;
-    const file = join7(dataDir, "statusline.sh");
-    mkdirSync3(dataDir, { recursive: true });
+    const file = join8(dataDir, "statusline.sh");
+    mkdirSync4(dataDir, { recursive: true });
     let current;
     try {
-      current = readFileSync7(file, "utf8");
+      current = readFileSync9(file, "utf8");
     } catch {
     }
     if (current !== script) atomicWriteFileSync(file, script, 493);
@@ -40854,17 +41080,9 @@ exec node '${cli.replaceAll("'", "'\\''")}' statusline
   } catch {
   }
 }
-writeStatuslineLauncher();
-var savedCount = () => {
-  try {
-    return Object.keys(loadCatalog(CONFIG_FILE).projects).length;
-  } catch {
-    return 0;
-  }
-};
 var server = new Server({ name: "ssh", version: package_default.version }, {
   capabilities: { tools: {} },
-  instructions: serverInstructions(savedCount())
+  instructions: serverInstructions(Object.keys(catalog?.projects ?? {}).length)
 });
 async function elicit(message, signal) {
   const capability = server.getClientCapabilities()?.elicitation;
@@ -40891,7 +41109,7 @@ process.on("SIGUSR2", () => {
   session.contextCompacted();
 });
 for (const warning of startupWarnings) session.announce(warning);
-var tools = toolList(configuredOutputLimits(loadCatalog(CONFIG_FILE)));
+var tools = toolList(configuredOutputLimits(catalog ?? {}));
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 var withNotes = (result) => {
   const notes = session.takeNotes();
@@ -40929,4 +41147,18 @@ server.onclose = () => {
   void shutdown();
 };
 session.persist();
+var connectStarted = performance.now();
+startupLog("listen", { migrate_ms: migrateMs, catalog_ms: catalogMs });
+server.oninitialized = () => startupLog("ready", { initialized_ms: elapsed(connectStarted) });
 await server.connect(new StdioServerTransport());
+setImmediate(() => {
+  const started = performance.now();
+  try {
+    const missing2 = Object.entries(catalog?.projects ?? {}).filter(([name]) => !existsSync5(projectMemoryPath(MEMORY_DIR, name)));
+    for (const warning of migrateMemories(MEMORY_DIR, missing2.map(([name, project]) => ({ name, serverIds: serverIdsForSsh(project.ssh) })))) session.announce(warning);
+  } catch {
+  }
+  const memoryMs = elapsed(started);
+  writeStatuslineLauncher();
+  startupLog("deferred", { memory_ms: memoryMs, launcher_ms: elapsed(started) - memoryMs });
+});

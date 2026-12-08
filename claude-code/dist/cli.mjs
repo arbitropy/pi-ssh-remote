@@ -73,25 +73,25 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
 // node_modules/ssh-config/lib/glob.js
-function escapeChars(text, chars) {
+function escapeChars(text2, chars) {
   for (let char of chars) {
-    text = text.replace(new RegExp("\\" + char, "g"), "\\" + char);
+    text2 = text2.replace(new RegExp("\\" + char, "g"), "\\" + char);
   }
-  return text;
+  return text2;
 }
-function match(pattern, text) {
+function match(pattern, text2) {
   pattern = escapeChars(pattern, "\\()[]{}.+^$|");
   pattern = pattern.replace(/\*/g, ".*").replace(/\?/g, ".?");
-  return new RegExp("^(?:" + pattern + ")$").test(text);
+  return new RegExp("^(?:" + pattern + ")$").test(text2);
 }
-function glob(patternList, text) {
+function glob(patternList, text2) {
   const patterns = Array.isArray(patternList) ? patternList : patternList.split(/,/);
   let result = false;
   for (const pattern of patterns) {
     const negate = pattern[0] == "!";
-    if (negate && match(pattern.slice(1), text)) {
+    if (negate && match(pattern.slice(1), text2)) {
       return false;
-    } else if (match(pattern, text)) {
+    } else if (match(pattern, text2)) {
       result = true;
     }
   }
@@ -186,8 +186,8 @@ var SSHConfig = class _SSHConfig extends Array {
   /**
    * Parse SSH config text into structured object.
    */
-  static parse(text) {
-    return parse(text);
+  static parse(text2) {
+    return parse(text2);
   }
   /**
    * Stringify structured object into SSH config text.
@@ -416,8 +416,8 @@ var SSHConfig = class _SSHConfig extends Array {
     return config;
   }
 };
-function parse(text) {
-  const input = typeof text === "string" ? text : text.toString("utf-8");
+function parse(text2) {
+  const input = typeof text2 === "string" ? text2 : text2.toString("utf-8");
   let i = 0;
   let chr = next();
   let config = new SSHConfig();
@@ -822,7 +822,7 @@ function parseEntries(value) {
     return { id, content: entry.content.trim() };
   });
 }
-var legacyEntries = (text) => text.trim().split(/\n\s*\n/).map((content) => content.trim()).filter(Boolean).map((content, index) => ({ id: `legacy-${String(index + 1).padStart(3, "0")}`, content }));
+var legacyEntries = (text2) => text2.trim().split(/\n\s*\n/).map((content) => content.trim()).filter(Boolean).map((content, index) => ({ id: `legacy-${String(index + 1).padStart(3, "0")}`, content }));
 function migrateMemories(memoryDir2, sources) {
   const warnings = [];
   for (const source of sources) {
@@ -1044,14 +1044,14 @@ function migrateV1(raw) {
 }
 var emptyCatalog = () => ({ projects: {} });
 function readRaw(file) {
-  let text;
+  let text2;
   try {
-    text = readFileSync3(file, "utf8");
+    text2 = readFileSync3(file, "utf8");
   } catch (error) {
     return error.code === "ENOENT" ? {} : { error: error.message };
   }
   try {
-    const raw = JSON.parse(text);
+    const raw = JSON.parse(text2);
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "expected a JSON object" };
     return { raw };
   } catch (error) {
@@ -1098,8 +1098,8 @@ function applyProjectFields(base, fields) {
   }
   const optional = (key, value) => {
     if (value === void 0) return;
-    const text = key === "note" ? oneLine(value) : value.trim();
-    if (text) next[key] = text;
+    const text2 = key === "note" ? oneLine(value) : value.trim();
+    if (text2) next[key] = text2;
     else delete next[key];
   };
   optional("note", fields.note);
@@ -1146,7 +1146,7 @@ function parseEditArgs(rest) {
 }
 function unknownProjectMessage(catalog, query) {
   const needle = query.trim().toLowerCase();
-  const candidates = needle ? Object.entries(catalog.projects).filter(([name, p]) => [name, p.ssh, p.note ?? ""].some((text) => text.toLowerCase().includes(needle))).slice(0, 5) : [];
+  const candidates = needle ? Object.entries(catalog.projects).filter(([name, p]) => [name, p.ssh, p.note ?? ""].some((text2) => text2.toLowerCase().includes(needle))).slice(0, 5) : [];
   if (!candidates.length) return `No remote project named "${query}". Use remote(action="list") to see saved projects.`;
   const list2 = candidates.map(([name, p]) => `${name} (${p.ssh}, ${p.cwd})`).join("; ");
   return `No remote project named "${query}". Did you mean: ${list2}? Use the exact name.`;
@@ -1156,9 +1156,9 @@ function unknownProjectMessage(catalog, query) {
 import { tmpdir, homedir as homedir2 } from "node:os";
 import { join as join3 } from "node:path";
 function usableDir(value) {
-  const text = value?.trim();
-  if (!text || text.includes("${")) return void 0;
-  return text === "~" ? homedir2() : text.startsWith("~/") ? join3(homedir2(), text.slice(2)) : text;
+  const text2 = value?.trim();
+  if (!text2 || text2.includes("${")) return void 0;
+  return text2 === "~" ? homedir2() : text2.startsWith("~/") ? join3(homedir2(), text2.slice(2)) : text2;
 }
 var stateDir = () => usableDir(process.env.SSH_REMOTE_STATE_DIR) ?? (process.env.PI_CODING_AGENT_DIR?.trim() || join3(homedir2(), ".pi", "agent"));
 var configFile = (dir) => join3(dir, "ssh-remote-config.json");
@@ -1168,6 +1168,7 @@ var MEMORY_DIR = memoryDir(stateDir());
 var KNOWN_HOSTS_FILE = join3(stateDir(), "ssh-remote-known-hosts.json");
 var runtimeDir = () => join3(process.env.XDG_RUNTIME_DIR || tmpdir(), `ssh-remote-claude-${process.getuid?.() ?? "user"}`);
 var sessionFile = (claudePid2) => join3(runtimeDir(), `${claudePid2}.json`);
+var hookFile = (claudePid2) => join3(runtimeDir(), `${claudePid2}.hook.json`);
 
 // claude-code/src/format.ts
 var NO_PROJECTS_HINT = "No remote projects are saved. Ask the user for name, ssh command and directory, or let them run: ssh-remote add NAME SSH CWD";
@@ -1190,8 +1191,14 @@ function formatStatusline(projects) {
   return `ssh: ${items.join(" ")}`;
 }
 
+// src/truncate.ts
+var DEFAULT_MAX_BYTES = 50 * 1024;
+
+// claude-code/src/text.ts
+var SESSION_RULE = "ssh-remote plugin: for saved remote SSH projects use its tools (mcp__plugin_ssh-remote_ssh__*). If they are missing or keep failing, tell the user (in the terminal app, /mcp reconnects them); do not work around them with ssh or scp in Bash.";
+
 // claude-code/src/state.ts
-import { mkdirSync as mkdirSync2, readFileSync as readFileSync4, unlinkSync as unlinkSync2 } from "node:fs";
+import { mkdirSync as mkdirSync2, readdirSync, readFileSync as readFileSync4, unlinkSync as unlinkSync2 } from "node:fs";
 var alive = (pid) => {
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -1209,6 +1216,24 @@ function readSessionState(claudePid2) {
     return void 0;
   }
 }
+function writeHookFile(file) {
+  mkdirSync2(runtimeDir(), { recursive: true, mode: 448 });
+  atomicWriteFileSync(hookFile(file.claudePid), JSON.stringify(file) + "\n", 384);
+}
+function pruneHookFiles(keepPid) {
+  try {
+    for (const name of readdirSync(runtimeDir())) {
+      const pid = /^(\d+)\.hook\.json$/.exec(name)?.[1];
+      if (pid && Number(pid) !== keepPid && !alive(Number(pid))) {
+        try {
+          unlinkSync2(hookFile(Number(pid)));
+        } catch {
+        }
+      }
+    }
+  } catch {
+  }
+}
 
 // claude-code/src/cli.ts
 var USAGE = `Usage: ssh-remote [list]
@@ -1218,8 +1243,7 @@ var USAGE = `Usage: ssh-remote [list]
        ssh-remote memory NAME
        ssh-remote status                    (this Claude Code session's projects)
        ssh-remote statusline                (one line for Claude Code's statusLine command)
-       ssh-remote reset-session             (used by the plugin's /clear hook)
-       ssh-remote reset-session --compact   (used by the plugin's compaction hook)
+       ssh-remote session-start             (used by the plugin's SessionStart hook)
        ssh-remote help`;
 var UsageError = class extends Error {
 };
@@ -1321,12 +1345,44 @@ async function statusline() {
   } catch {
   }
 }
-function resetSession(compact) {
+var readStdin = (ms) => new Promise((resolve2) => {
+  if (process.stdin.isTTY) return resolve2("");
+  let data = "";
+  const done = () => {
+    clearTimeout(timer);
+    process.stdin.destroy();
+    resolve2(data);
+  };
+  const timer = setTimeout(done, ms);
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    data += chunk;
+  });
+  process.stdin.on("end", done);
+  process.stdin.on("error", done);
+  process.stdin.resume();
+});
+var text = (value) => typeof value === "string" && value ? value : void 0;
+async function sessionStart() {
   try {
-    const session = currentSession();
-    if (session) process.kill(session.serverPid, compact ? "SIGUSR2" : "SIGUSR1");
+    let input = {};
+    try {
+      input = JSON.parse(await readStdin(1e3)) ?? {};
+    } catch {
+    }
+    const pid = claudePid();
+    const source = text(input.source);
+    const transcriptPath = text(input.transcript_path);
+    if (pid) {
+      if (transcriptPath) writeHookFile({ version: 1, claudePid: pid, sessionId: text(input.session_id) ?? null, transcriptPath, source: source ?? null, at: Date.now() });
+      pruneHookFiles(pid);
+      const session = source === "clear" || source === "resume" || source === "compact" ? currentSession(pid) : void 0;
+      if (session) process.kill(session.serverPid, source === "compact" ? "SIGUSR2" : "SIGUSR1");
+    }
   } catch {
   }
+  process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: SESSION_RULE } })}
+`);
 }
 async function main(argv) {
   const [command = "list", ...rest] = argv;
@@ -1338,8 +1394,8 @@ async function main(argv) {
     await statusline();
     return 0;
   }
-  if (command === "reset-session") {
-    resetSession(rest.includes("--compact"));
+  if (command === "session-start") {
+    await sessionStart();
     return 0;
   }
   const session = currentSession();

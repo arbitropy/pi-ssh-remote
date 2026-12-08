@@ -2,7 +2,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { chdirLine, connectedLine, describeProject } from "../claude-code/src/text.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const BUNDLE = join(root, "claude-code", "dist", "server.mjs");
@@ -61,7 +62,8 @@ async function start({ elicitation = true, knownHosts = true, dropKnownHost, env
   ctl.call = async (name, args = {}, options) => {
     const result = await client.callTool({ name, arguments: args }, undefined, options);
     // The mock sshds run as the developer, whose login shell may complain on stderr; that is not what is under test.
-    const text = result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n").replace(/^.*\.bashrc: line \d+: .*\n?/gm, "");
+    // Whole lines are dropped: stderr may arrive before or after stdout.
+    const text = result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n").split("\n").filter((line) => !/\.bashrc: line \d+: /.test(line)).join("\n");
     return { ...result, text };
   };
   ctl.stateFile = join(xdg, `ssh-remote-claude-${uid}`, `${process.pid}.json`);
@@ -583,4 +585,162 @@ t("20. a cancelled or unavailable host-key dialog says so", async () => {
       assert.equal("127.0.0.1:2232" in JSON.parse(readFileSync(join(c.state, "ssh-remote-known-hosts.json"), "utf8")), false);
     } finally { await c.client.close(); }
   }
+});
+
+// ---- automatic reconnect of projects used earlier in the conversation ------------------------------------------
+
+const TOOL = "mcp__plugin_ssh-remote_ssh__";
+const SSH = { prod: "ssh mock-prod", bench: "ssh mock-bench", staging: "ssh mock-staging" };
+
+/** A transcript (JSONL) of tool calls and their results, as Claude Code writes it: `steps` are [tool, input, resultText, isError?]. */
+function transcriptOf(steps) {
+  const lines = [];
+  let parent = null;
+  const add = (entry) => { const uuid = `u${lines.length + 1}`; lines.push(JSON.stringify({ uuid, parentUuid: parent, isSidechain: false, ...entry })); parent = uuid; };
+  steps.forEach(([tool, input, result, isError], index) => {
+    add({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: `t${index}`, name: TOOL + tool, input }] } });
+    add({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: `t${index}`, ...(isError ? { is_error: true } : {}), content: [{ type: "text", text: result }] }] } });
+  });
+  return lines.join("\n") + "\n";
+}
+const connected = (name, cwd) => connectedLine(describeProject(name, SSH[name], cwd));
+/** Points this Claude Code process's hook file (the test process: the servers' parent) at a transcript. */
+function recordTranscript(ctl, steps, file = join(ctl.local, "transcript.jsonl")) {
+  writeFileSync(file, transcriptOf(steps));
+  const dir = join(ctl.xdg, `ssh-remote-claude-${uid}`);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, `${process.pid}.hook.json`), JSON.stringify({ version: 1, claudePid: process.pid, sessionId: "s1", transcriptPath: file, source: "startup", at: Date.now() }));
+  return file;
+}
+async function startWithProjects() {
+  const c = await start();
+  await c.call("remote", { action: "add", name: "prod", ssh: "mock-prod", cwd: prodApp, guard: "readonly" });
+  await c.call("remote", { action: "add", name: "bench", ssh: "mock-bench", cwd: scratch, note: "bench box" });
+  return c;
+}
+const notConnected = (name) => `Remote project "${name}" is not connected in this session; connect it first with remote(action="connect", name="${name}").`;
+
+t("21. a restarted server reconnects a project the transcript shows used, at its chdir directory", async () => {
+  const c = await startWithProjects();
+  try {
+    recordTranscript(c, [
+      ["remote", { action: "connect", name: "prod" }, connected("prod", prodApp)],
+      ["remote", { action: "chdir", name: "prod", cwd: "src" }, chdirLine("prod", join(prodApp, "src"))],
+    ]);
+    const first = await c.call("bash", { project: "prod", command: "pwd" });
+    assert.equal(first.isError, undefined, first.text);
+    assert.ok(first.text.startsWith(`[remote] Reconnected prod (ssh mock-prod, ${join(prodApp, "src")}) (used earlier in this conversation).\n`), first.text);
+    assert.match(first.text, /Guard: readonly \(write\/edit blocked/);
+    assert.match(first.text, /PROD-MARKER-7731/);
+    assert.match(first.text, /Memory file: \S+ \(edit it with the local Edit tool/);
+    assert.ok(first.text.endsWith(`\n\n${join(prodApp, "src")}`), first.text);
+    assert.equal((await c.call("bash", { project: "prod", command: "echo again" })).text, "again");
+    assert.equal((await c.call("remote", { action: "connect", name: "prod" })).text.split("\n")[0], `prod is already connected (ssh mock-prod, ${join(prodApp, "src")})`);
+    // an error result after the reconnect carries the intro as well
+    await c.call("remote", { action: "disconnect", name: "prod" });
+    await c.call("remote", { action: "connect", name: "prod" });
+    await c.call("remote", { action: "disconnect", name: "prod" });
+    assert.equal((await c.call("bash", { project: "prod", command: "true" })).text, notConnected("prod"));
+    recordTranscript(c, [["read", { project: "bench", file_path: "x" }, "x"]]);
+    const failing = await c.call("read", { project: "bench", file_path: "no-such-file.txt" });
+    assert.equal(failing.isError, true);
+    assert.match(failing.text, /^\[remote\] Reconnected bench \(ssh mock-bench, [^\n]*\n[\s\S]*\n\nFile does not exist: /);
+  } finally { await c.client.close(); }
+});
+
+t("22. only projects used earlier reconnect: others, disconnected ones, a missing hook file and failed calls do not", async () => {
+  const c = await startWithProjects();
+  try {
+    assert.equal((await c.call("bash", { project: "prod", command: "true" })).text, notConnected("prod"), "no hook file");
+    recordTranscript(c, [["bash", { project: "bench", command: "ls" }, "x"]]);
+    assert.equal((await c.call("bash", { project: "prod", command: "true" })).text, notConnected("prod"), "never used");
+    recordTranscript(c, [["remote", { action: "connect", name: "prod" }, connected("prod", prodApp)], ["remote", { action: "disconnect", name: "prod" }, "Disconnected prod."]]);
+    assert.equal((await c.call("bash", { project: "prod", command: "true" })).text, notConnected("prod"), "disconnected later");
+    recordTranscript(c, [["remote", { action: "connect", name: "prod" }, "connection refused", true], ["bash", { project: "prod", command: "x" }, notConnected("prod"), true]]);
+    assert.equal((await c.call("bash", { project: "prod", command: "true" })).text, notConnected("prod"), "failed calls");
+    const dir = join(c.xdg, `ssh-remote-claude-${uid}`);
+    writeFileSync(join(dir, `${process.pid}.hook.json`), JSON.stringify({ version: 1, claudePid: process.pid, transcriptPath: join(c.local, "missing.jsonl") }));
+    assert.equal((await c.call("bash", { project: "bench", command: "true" })).text, notConnected("bench"), "unreadable transcript");
+    writeFileSync(join(dir, `${process.pid}.hook.json`), "{broken");
+    assert.equal((await c.call("bash", { project: "bench", command: "true" })).text, notConnected("bench"), "invalid hook file");
+    assert.match((await c.call("bash", { project: "zzz", command: "true" })).text, /^No remote project named "zzz"/, "unknown names keep their error");
+    assert.equal((await c.call("remote", { action: "status" })).text.split("\n")[0], "Nothing connected in this session.");
+  } finally { await c.client.close(); }
+});
+
+t("23. parallel calls connect once and one result carries the reconnect text", async () => {
+  const c = await startWithProjects();
+  try {
+    recordTranscript(c, [["remote", { action: "connect", name: "bench" }, connected("bench", scratch)]]);
+    const results = await Promise.all([1, 2, 3].map((n) => c.call("bash", { project: "bench", command: `echo call-${n}` })));
+    results.forEach((r, i) => assert.equal(r.isError, undefined, r.text));
+    assert.equal(results.filter((r) => r.text.startsWith("[remote] Reconnected bench")).length, 1, results.map((r) => r.text).join("\n---\n"));
+    assert.deepEqual(results.map((r) => r.text.split("\n").at(-1)).sort(), ["call-1", "call-2", "call-3"]);
+    const state = JSON.parse(readFileSync(c.stateFile, "utf8"));
+    assert.deepEqual(state.projects.map((p) => [p.name, p.connected]), [["bench", true]]);
+    // a parallel explicit connect shares the attempt too
+    await c.call("remote", { action: "disconnect", name: "bench" });
+    const [a, b] = await Promise.all([c.call("remote", { action: "connect", name: "bench" }), c.call("remote", { action: "connect", name: "bench" })]);
+    assert.match(a.text + b.text, /Connected bench/);
+    assert.equal(JSON.parse(readFileSync(c.stateFile, "utf8")).projects.length, 1);
+  } finally { await c.client.close(); }
+});
+
+t("24. in this process: a disconnect on request wins over the transcript; the user's disconnect of an unseen project sticks", async () => {
+  const c = await startWithProjects();
+  try {
+    recordTranscript(c, [["remote", { action: "connect", name: "prod" }, connected("prod", prodApp)], ["remote", { action: "connect", name: "bench" }, connected("bench", scratch)]]);
+    assert.match((await c.call("bash", { project: "prod", command: "true" })).text, /^\[remote\] Reconnected prod/);
+    assert.equal((await c.call("remote", { action: "disconnect", name: "prod" })).text, "Disconnected prod.");
+    assert.equal((await c.call("bash", { project: "prod", command: "true" })).text, notConnected("prod"));
+    assert.equal((await c.call("remote", { action: "disconnect", name: "bench" })).text, "Disconnected bench.", "never connected in this process, used per the transcript");
+    assert.equal((await c.call("bash", { project: "bench", command: "true" })).text, notConnected("bench"));
+    // an explicit connect lifts the flag
+    assert.match((await c.call("remote", { action: "connect", name: "bench" })).text, /^Connected bench /);
+    assert.equal((await c.call("bash", { project: "bench", command: "echo ok" })).text, "ok");
+  } finally { await c.client.close(); }
+});
+
+t("25. SIGUSR1 drops the transcript cache", async () => {
+  const c = await startWithProjects();
+  try {
+    const file = recordTranscript(c, [["remote", { action: "connect", name: "bench" }, connected("bench", scratch)]]);
+    const before = statSync(file);
+    assert.match((await c.call("bash", { project: "bench", command: "true" })).text, /^\[remote\] Reconnected bench/);
+    // Same size and mtime, other content: only a dropped cache notices.
+    const next = transcriptOf([["remote", { action: "connect", name: "prod" }, connected("prod", prodApp)]]);
+    writeFileSync(file, next + " ".repeat(Math.max(0, before.size - next.length)));
+    assert.equal(statSync(file).size, before.size, "test setup: equal size");
+    utimesSync(file, before.atime, before.mtime);
+    process.kill(c.pid, "SIGUSR1");
+    assert.ok(await waitFor(() => JSON.parse(readFileSync(c.stateFile, "utf8")).projects.length === 0, 3000));
+    assert.equal((await c.call("bash", { project: "bench", command: "true" })).text, notConnected("bench"));
+    assert.match((await c.call("bash", { project: "prod", command: "true" })).text, /^\[remote\] Reconnected prod /);
+  } finally { await c.client.close(); }
+});
+
+t("26. startup.log has start, listen, ready and deferred lines, and is capped", async () => {
+  const data = tmp("claude-data-");
+  const log = join(data, "startup.log");
+  writeFileSync(log, Array.from({ length: 450 }, (_, i) => `old line ${i}`).join("\n") + "\n");
+  const c = await start({ env: { SSH_REMOTE_PLUGIN_DATA: data, CLAUDE_CODE_SESSION_ID: "sess-123" } });
+  try {
+    assert.ok(await waitFor(() => existsSync(log) && /^\S+ deferred /m.test(readFileSync(log, "utf8")) && /^\S+ ready /m.test(readFileSync(log, "utf8"))), "ready and deferred lines");
+    const lines = readFileSync(log, "utf8").trimEnd().split("\n");
+    assert.equal(lines.length, 203, "the last 200 lines were kept, then listen, ready and deferred");
+    assert.equal(lines.includes("old line 449"), true);
+    assert.equal(lines.includes("old line 200"), false);
+    const mine = lines.filter((line) => line.includes(` pid=${c.pid} `));
+    const events = mine.map((line) => line.split(" ")[1]);
+    assert.deepEqual(events.slice(0, 2), ["start", "listen"]);
+    assert.deepEqual(events.slice(2).sort(), ["deferred", "ready"]); // the deferred work does not wait for the client's initialized notification
+    const line = (event) => mine[events.indexOf(event)];
+    for (const line of mine) {
+      assert.match(line, new RegExp(`^\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z \\w+ pid=${c.pid} ppid=${process.pid} session=sess-123 version=\\d+\\.\\d+\\.\\d+ uptime_ms=\\d+`));
+    }
+    assert.match(line("listen"), /migrate_ms=\d+ catalog_ms=\d+$/);
+    assert.match(line("ready"), /initialized_ms=\d+$/);
+    assert.match(line("deferred"), /memory_ms=\d+ launcher_ms=\d+$/);
+    assert.equal(statSync(log).mode & 0o777, 0o600);
+  } finally { await c.client.close(); }
 });

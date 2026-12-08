@@ -199,56 +199,106 @@ test("server: writes the status line launcher into SSH_REMOTE_PLUGIN_DATA and sh
   assert.equal(existsSync(join(cwd, "${CLAUDE_PLUGIN_DATA}")), false);
 });
 
-t("reset-session signals the live server of this Claude Code session, silently", async () => {
-  const { env: e, xdg } = env();
-  // A stand-in server: prints a marker on SIGUSR1 and exits.
-  const child = spawn(process.execPath, ["-e", 'process.on("SIGUSR1", () => { console.log("RESET-MARKER"); process.exit(0); }); console.log("ready"); setInterval(() => {}, 1000);'], { stdio: ["ignore", "pipe", "inherit"] });
+const RULE = "ssh-remote plugin: for saved remote SSH projects use its tools (mcp__plugin_ssh-remote_ssh__*). If they are missing or keep failing, tell the user (in the terminal app, /mcp reconnects them); do not work around them with ssh or scp in Bash.";
+const ruleOutput = JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: RULE } }) + "\n";
+const hookInput = (source, extra = {}) => JSON.stringify({ session_id: "sess-1", transcript_path: "/home/u/.claude/projects/x/sess-1.jsonl", source, hook_event_name: "SessionStart", ...extra });
+const hookFileOf = (xdg, pid) => join(xdg, `ssh-remote-claude-${uid}`, `${pid}.hook.json`);
+
+/** A stand-in server that prints a marker per signal; `signals()` is what it has received so far. */
+async function standInServer() {
+  const child = spawn(process.execPath, ["-e", 'for (const s of ["SIGUSR1", "SIGUSR2"]) process.on(s, () => console.log("GOT-" + s)); console.log("ready"); setInterval(() => {}, 1000);'], { stdio: ["ignore", "pipe", "inherit"] });
   after(() => child.kill());
   let output = "";
   child.stdout.on("data", (chunk) => { output += chunk; });
   const until = async (check) => { for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 50)); };
   await until(() => output.includes("ready"));
-  writeSession(xdg, 4242, { serverPid: child.pid });
-  const r = run({ ...e, CLAUDE_PID: "4242" }, ["reset-session"]);
+  return { pid: child.pid, until, signals: () => output.split("\n").filter((line) => line.startsWith("GOT-")), output: () => output };
+}
+
+t("session-start writes the hook file (0600) and prints the rule for every source, signalling nothing on startup", async () => {
+  const { env: e, xdg } = env();
+  const server = await standInServer();
+  writeSession(xdg, 4242, { serverPid: server.pid });
+  const r = run({ ...e, CLAUDE_PID: "4242" }, ["session-start"], { input: hookInput("startup") });
   assert.equal(r.status, 0);
-  assert.equal(r.stdout, "");
+  assert.equal(r.stdout, ruleOutput);
   assert.equal(r.stderr, "");
-  await until(() => output.includes("RESET-MARKER"));
-  assert.match(output, /RESET-MARKER/);
-  assert.match(ok(e, ["help"]), /ssh-remote reset-session +\(used by the plugin's \/clear hook\)/);
+  const file = hookFileOf(xdg, 4242);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.equal(statSync(join(xdg, `ssh-remote-claude-${uid}`)).mode & 0o777, 0o700);
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual({ ...saved, at: typeof saved.at }, { version: 1, claudePid: 4242, sessionId: "sess-1", transcriptPath: "/home/u/.claude/projects/x/sess-1.jsonl", source: "startup", at: "number" });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(server.signals(), []);
+  assert.match(ok(e, ["help"]), /ssh-remote session-start +\(used by the plugin's SessionStart hook\)/);
+  assert.doesNotMatch(ok(e, ["help"]), /reset-session/);
 });
 
-t("reset-session is silent with exit 0 without a session, without CLAUDE_PID, and with a dead server", () => {
+t("session-start sends SIGUSR1 on clear and resume, SIGUSR2 on compact, after the hook file is written", async () => {
   const { env: e, xdg } = env();
-  for (const extra of [{}, { CLAUDE_PID: "4243" }, { CLAUDE_PID: "nonsense" }]) {
-    const r = run({ ...e, ...extra }, ["reset-session"]);
+  const server = await standInServer();
+  writeSession(xdg, 4245, { serverPid: server.pid });
+  for (const [source, signal] of [["clear", "SIGUSR1"], ["resume", "SIGUSR1"], ["compact", "SIGUSR2"]]) {
+    const before = server.signals().length;
+    const r = run({ ...e, CLAUDE_PID: "4245" }, ["session-start"], { input: hookInput(source, { transcript_path: `/t/${source}.jsonl` }) });
     assert.equal(r.status, 0);
-    assert.equal(r.stdout + r.stderr, "");
+    assert.equal(r.stdout, ruleOutput);
+    await server.until(() => server.signals().length > before);
+    assert.equal(server.signals().at(-1), `GOT-${signal}`, source);
+    assert.equal(JSON.parse(readFileSync(hookFileOf(xdg, 4245), "utf8")).transcriptPath, `/t/${source}.jsonl`);
   }
-  writeSession(xdg, 4244, { serverPid: 2 ** 22 + 12345 }); // no such process
-  const r = run({ ...e, CLAUDE_PID: "4244" }, ["reset-session"]);
-  assert.equal(r.status, 0);
-  assert.equal(r.stdout + r.stderr, "");
+  assert.deepEqual(server.signals(), ["GOT-SIGUSR1", "GOT-SIGUSR1", "GOT-SIGUSR2"]);
 });
 
-t("reset-session --compact sends SIGUSR2 (not SIGUSR1) and stays silent", async () => {
+t("session-start prints the rule and exits 0 without a session, without CLAUDE_PID, with bad input, and with a dead server", () => {
   const { env: e, xdg } = env();
-  const child = spawn(process.execPath, ["-e", 'process.on("SIGUSR1", () => console.log("RESET-MARKER")); process.on("SIGUSR2", () => { console.log("COMPACT-MARKER"); process.exit(0); }); console.log("ready"); setInterval(() => {}, 1000);'], { stdio: ["ignore", "pipe", "inherit"] });
+  for (const [extra, input] of [[{}, hookInput("clear")], [{ CLAUDE_PID: "4243" }, hookInput("clear")], [{ CLAUDE_PID: "nonsense" }, hookInput("clear")], [{ CLAUDE_PID: "4247" }, ""], [{ CLAUDE_PID: "4247" }, "{not json"], [{ CLAUDE_PID: "4247" }, "null"]]) {
+    const r = run({ ...e, ...extra }, ["session-start"], { input });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, ruleOutput);
+    assert.equal(r.stderr, "");
+  }
+  assert.equal(existsSync(hookFileOf(xdg, 4247)), false, "nothing to record without a transcript path");
+  writeSession(xdg, 4244, { serverPid: 2 ** 22 + 12345 }); // no such process
+  const r = run({ ...e, CLAUDE_PID: "4244" }, ["session-start"], { input: hookInput("clear") });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, ruleOutput);
+  assert.ok(existsSync(hookFileOf(xdg, 4244)));
+});
+
+t("session-start does not wait for a stdin that never closes", async () => {
+  const { env: e } = env();
+  const started = Date.now();
+  const child = spawn(CLI, ["session-start"], { env: { ...e, CLAUDE_PID: "4248" }, stdio: ["pipe", "pipe", "inherit"] }); // stdin stays open
   after(() => child.kill());
   let output = "";
   child.stdout.on("data", (chunk) => { output += chunk; });
-  const until = async (check) => { for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 50)); };
-  await until(() => output.includes("ready"));
-  writeSession(xdg, 4245, { serverPid: child.pid });
-  const r = run({ ...e, CLAUDE_PID: "4245" }, ["reset-session", "--compact"]);
+  const status = await new Promise((resolve) => child.on("close", resolve));
+  assert.equal(status, 0);
+  assert.equal(output, ruleOutput);
+  assert.ok(Date.now() - started < 4000, `took ${Date.now() - started} ms`);
+});
+
+t("session-start prunes the hook files of Claude Code processes that are gone, and only those", () => {
+  const { env: e, xdg } = env();
+  const dir = join(xdg, `ssh-remote-claude-${uid}`);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dead = 2 ** 22 + 54321;
+  for (const pid of [dead, process.pid]) writeFileSync(join(dir, `${pid}.hook.json`), "{}");
+  writeFileSync(join(dir, "notes.hook.json"), "x");
+  writeFileSync(join(dir, `${dead}.json`), "{}"); // a session state file is not a hook file
+  const r = run({ ...e, CLAUDE_PID: "4249" }, ["session-start"], { input: hookInput("startup") });
   assert.equal(r.status, 0);
-  assert.equal(r.stdout + r.stderr, "");
-  await until(() => output.includes("COMPACT-MARKER"));
-  assert.match(output, /COMPACT-MARKER/);
-  assert.doesNotMatch(output, /RESET-MARKER/);
-  assert.match(ok(e, ["help"]), /ssh-remote reset-session --compact +\(used by the plugin's compaction hook\)/);
-  // silent with exit 0 without a session too
-  const none = run({ ...e, CLAUDE_PID: "4246" }, ["reset-session", "--compact"]);
-  assert.equal(none.status, 0);
-  assert.equal(none.stdout + none.stderr, "");
+  assert.equal(existsSync(join(dir, `${dead}.hook.json`)), false);
+  assert.ok(existsSync(join(dir, `${process.pid}.hook.json`)), "a live process keeps its file");
+  assert.ok(existsSync(join(dir, "notes.hook.json")));
+  assert.ok(existsSync(join(dir, `${dead}.json`)));
+  assert.ok(existsSync(hookFileOf(xdg, 4249)), "the file of the calling process is written even when its pid is not alive");
+});
+
+t("reset-session is gone", () => {
+  const { env: e } = env();
+  const r = run(e, ["reset-session"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /Unknown command "reset-session"/);
 });

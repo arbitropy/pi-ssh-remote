@@ -392,9 +392,15 @@ claude plugin marketplace add /path/to/pi-ssh-remote     # 或 GitHub 仓库，�
 claude plugin install ssh-remote@pi-ssh-remote
 ```
 
-如果 pi 使用了非默认的 `PI_CODING_AGENT_DIR`，请把插件选项 `state_dir` 设为该目录（留空则用 `$PI_CODING_AGENT_DIR`，再退回 `~/.pi/agent`）。会话开始时没有任何连接，由 Claude 用 `remote(action="connect", name=...)` 连接项目，并同时拿到该项目的指令文件（从项目目录到 `/` 的每个目录，取第一个 `AGENTS.override.md`/`AGENTS.md`/`AGENTS.MD`，以及第一个 `CLAUDE.md`/`CLAUDE.MD`，两者都存在时都会加载，最外层目录在前）和记忆。`/clear`（以及在运行中的会话里执行 `/resume`）会断开所有连接，并把插件重置为启动时的状态；这是通过运行 `ssh-remote reset-session` 的 `SessionStart` 钩子实现的。Claude 应在整个会话期间保持连接（连接是池化的）：重新连接一个指令和记忆都没有变化的项目时，只返回一行 `unchanged since HH:MM UTC`，不再重发；Claude Code 压缩对话后（来源为 `compact` 的 `SessionStart` 钩子会运行 `ssh-remote reset-session --compact`），每个已连接项目的下一个工具结果会再次附带它的指令和记忆，连接本身不受影响。
+如果 pi 使用了非默认的 `PI_CODING_AGENT_DIR`，请把插件选项 `state_dir` 设为该目录（留空则用 `$PI_CODING_AGENT_DIR`，再退回 `~/.pi/agent`）。会话开始时没有任何连接，由 Claude 用 `remote(action="connect", name=...)` 连接项目，并同时拿到该项目的指令文件（从项目目录到 `/` 的每个目录，取第一个 `AGENTS.override.md`/`AGENTS.md`/`AGENTS.MD`，以及第一个 `CLAUDE.md`/`CLAUDE.MD`，两者都存在时都会加载，最外层目录在前）和记忆。Claude 应在整个会话期间保持连接（连接是池化的）：重新连接一个指令和记忆都没有变化的项目时，只返回一行 `unchanged since HH:MM UTC`，不再重发。
 
-工具（除 `remote` 外都必须带 `project`，且该项目必须已在本会话连接）：`remote`（列出、连接、断开、状态、切换目录、记忆、复制、端口转发、忘记凭据、增删改项目）、`read`、`edit`、`write`、`bash`、`grep`、`glob`。读文件内容请用 `read`（保留开头，可用 `offset` 翻页），不要用 `bash` 的输出。`bash` 的 `timeout` 单位为毫秒（默认 120000，最大 3600000，即 1 小时，更大的值会被截为最大值）；可选的 `stdin_file` 把本机文件（最大 50 MB）流式送入命令的标准输入，例如 `psql -f -` 的 SQL，无需内联到命令里；不带它时标准输入立即结束（EOF），读标准输入的命令不会卡住。
+重启后自动重连：Paseo、`claude --resume`、`/mcp` 等会在对话进行中重启 MCP 服务器，新服务器没有任何连接。如果某次调用指明了一个已保存但未连接的项目，而该项目在本次对话中用过（之后也没有被断开），服务器会自动连接它；其他项目仍需先 `connect`。这次调用的结果以 `[remote] Reconnected NAME (...) (used earlier in this conversation).` 开头，后面是与 connect 相同的内容（guard、备注、指令文件、记忆、记忆文件）；并发的调用只会连接一次。连接丢失且自动重连失败的项目也以同样方式重连，除非你或 Claude 主动断开了它。重启后的服务器通过读取对话记录（transcript，路径由 `SessionStart` 钩子提供）得知对话用过哪些项目：只沿当前分支读取，所以回退或分叉后被放弃的分支不计入；它会在最近一次 `connect`/`chdir`/重连结果所示的工作目录重连。失败的调用，以及之后被断开、forget 或删除的项目都不算。
+
+插件只有一个 `SessionStart` 钩子（`ssh-remote session-start`，对所有来源生效）：记录对话记录的路径；会话被清除或恢复时（`/clear`，以及在运行中的会话里执行 `/resume`）重置插件（断开所有连接，然后从恢复的对话中重连用过的项目）；Claude Code 压缩对话后通知服务器，在每个已连接项目的下一个结果里再次附带它的指令和记忆（连接本身不受影响）；并给 Claude 一条规则作为上下文：对已保存的远程项目使用本插件的工具，工具缺失或持续失败时告诉用户（在终端应用里 `/mcp` 可以重新连接），不要用 Bash 里的 `ssh` 或 `scp` 绕过。
+
+启动诊断：插件数据目录可用时，服务器会在其中的 `startup.log`（`~/.claude/plugins/data/ssh-remote-pi-ssh-remote/startup.log`）追加 `start`、`listen`、`ready`、`deferred` 行，包含时间、pid、父进程 pid、Claude Code 会话 id、版本、自进程启动起的 `uptime_ms` 以及各步骤耗时（毫秒）。启动慢会表现为 `start` 行的 `uptime_ms` 很大；握手一直没完成则没有 `ready` 行。文件超过 400 行时只保留最后 200 行。
+
+工具（除 `remote` 外都必须带 `project`，且该项目必须已在本会话连接，或属于上文所述会自动重连的项目）：`remote`（列出、连接、断开、状态、切换目录、记忆、复制、端口转发、忘记凭据、增删改项目）、`read`、`edit`、`write`、`bash`、`grep`、`glob`。读文件内容请用 `read`（保留开头，可用 `offset` 翻页），不要用 `bash` 的输出。`bash` 的 `timeout` 单位为毫秒（默认 120000，最大 3600000，即 1 小时，更大的值会被截为最大值）；可选的 `stdin_file` 把本机文件（最大 50 MB）流式送入命令的标准输入，例如 `psql -f -` 的 SQL，无需内联到命令里；不带它时标准输入立即结束（EOF），读标准输入的命令不会卡住。
 
 守卫（guard）由服务器强制执行，并通过 Claude Code 的审批对话框询问：`readonly` 拒绝 `write`/`edit`，对不能证明只读的 `bash` 先询问；`confirm` 对每次 `write`、`edit`、`bash` 都询问。拒绝或无法回答都视为拒绝，因此无头的 `-p` 运行会拒绝受守卫的调用。内嵌 Claude Code 的宿主（例如 Paseo）会自动取消这些对话框，所以受守卫的调用在那里会被拒绝；错误信息会说明对话框被取消，而不是用户拒绝。这类宿主请使用较宽松的 guard（`ssh-remote edit NAME guard=`）。
 

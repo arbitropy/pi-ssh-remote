@@ -6,6 +6,7 @@
 
 import type { Client as SshClient, ClientChannel } from "ssh2";
 import { createHash } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
 import { createServer, type Server, type Socket } from "node:net";
@@ -14,19 +15,21 @@ import { formatSize } from "../../src/truncate.ts";
 import { parseSshCommand, poolKey, type ParsedSsh } from "../../src/ssh/config.ts";
 import { createSshAuthenticator } from "../../src/ssh/auth.ts";
 import { HOME_CWD, loadCatalog, parseForwardSpec, serializeForward, unknownProjectMessage, type Catalog, type ForwardSpec } from "../../src/catalog.ts";
-import { ensureProjectMemory, loadProjectMemory, projectMemorySnapshot } from "../../src/memory.ts";
+import { ensureProjectMemory, loadProjectMemory, projectMemoryPath, projectMemorySnapshot } from "../../src/memory.ts";
 import {
   buildContextScript, CLAUDE_CODE_CONTEXT_GROUPS, CONTEXT_FETCH_TIMEOUT_SECONDS, formatSwitchContext, newDelimiter, parseContextOutput,
   type InstructionFile, type MemorySnapshot,
 } from "../../src/context.ts";
 import { abortedError, execRemote, isReconnectable, openAbortableExec, untilAborted, withSftp } from "../../src/exec.ts";
 import { createKnownHosts, createPool, resolveCwd, type ConnectUi, type PoolConn } from "../../src/pool.ts";
-import { explainUnsafe, guardConfirmBody, guardVerdict } from "../../src/guard.ts";
+import { explainUnsafe, guardConfirmBody, guardMeaning, guardVerdict } from "../../src/guard.ts";
 import { buildGitScript, compareGit, formatGitBlock, gatherLocalGit, GIT_TIMEOUT_SECONDS, LOCAL_LABEL, newGitDelimiter, parseGitScriptOutput, type GitEntry, type GitResult } from "../../src/gitstatus.ts";
 import { parseCopyEndpoint } from "../../src/copy.ts";
 import { copyFile, localSide, remoteSide, resolveSidePath, type FileSide } from "../../src/transfer.ts";
 import { CONFIG_FILE, KNOWN_HOSTS_FILE, MEMORY_DIR, stateDir } from "./paths.ts";
-import { removeSessionState, writeSessionState } from "./state.ts";
+import { readHookFile, removeSessionState, writeSessionState } from "./state.ts";
+import { alreadyConnectedLine, connectedLine, describeProject, reconnectedLine } from "./text.ts";
+import { usedProjects, type UsedProject } from "./transcript.ts";
 
 /** A project connected (or dropped) in this session. `key`/`parsed` identify its pooled connection while connected. */
 export interface SessionProject {
@@ -39,7 +42,11 @@ export interface SessionProject {
   contextError?: string;
   /** The remote $HOME, fetched on first use of `~` paths. */
   home?: string;
+  /** Disconnected by the user's request (disconnect, forget): tools do not reconnect it by themselves. Cleared by an explicit connect. */
+  disconnectedByRequest?: boolean;
 }
+
+interface ConnectOutcome { rt: SessionProject; already: boolean; unavailableCwd?: string }
 
 /** What a user dialog came back with: "cancel" is a dismissed or failed dialog, "timeout" one nobody answered, "unsupported" a client that cannot show one. */
 export type Elicited = "accept" | "decline" | "cancel" | "timeout" | "unsupported";
@@ -87,6 +94,12 @@ export function createSession(deps: SessionDeps) {
   const delivered = new Map<string, { digest: string; at: number }>();
   /** Connected projects whose context must be sent again with their next tool result (the conversation was compacted). */
   const redeliver = new Set<string>();
+  /** Connects in flight by project name: parallel calls (explicit or automatic) share one attempt. */
+  const connecting = new Map<string, Promise<ConnectOutcome>>();
+  /** Per project, what the next tool result naming it starts with after an automatic reconnect: the same text a connect returns. */
+  const intros = new Map<string, string>();
+  /** The projects a transcript scan found, for the transcript it was made from (path, size, mtime). */
+  let transcriptCache: { path: string; size: number; mtimeMs: number; used: Map<string, UsedProject> } | undefined;
   let generation = 0; // bumped by reset(): work that started before it must not leak into the fresh state
 
   const catalog = (): Catalog => loadCatalog(CONFIG_FILE);
@@ -188,7 +201,7 @@ export function createSession(deps: SessionDeps) {
         void stopForwards(project.name);
       }
       persist();
-      announce(`Connection lost and automatic reconnection failed (${firstLine((error as Error).message)}); now disconnected: ${users.map((p) => p.name).join(", ")}`);
+      announce(`Connection lost and automatic reconnection failed (${firstLine((error as Error).message)}); ${users.map((p) => p.name).join(", ")} will reconnect on the next call that names them.`);
     }
   }
 
@@ -285,6 +298,7 @@ export function createSession(deps: SessionDeps) {
   const contextCompacted = (): void => {
     delivered.clear();
     redeliver.clear();
+    intros.clear(); // the redelivery below carries the full context instead
     for (const rt of projects) if (rt.connected) redeliver.add(rt.name);
   };
 
@@ -296,11 +310,30 @@ export function createSession(deps: SessionDeps) {
     return `[remote] The conversation was compacted; instructions and memory for ${name} again:\n${switchContextText(rt)}`;
   };
 
-  const describe = (rt: SessionProject, saved = catalog().projects): string =>
-    `${rt.name} (${rt.parsed?.command ?? saved[rt.name]?.ssh ?? "not saved"}, ${rt.cwd})`;
+  /** The text to put in front of this project's next tool result after an automatic reconnect, once. */
+  const takeIntro = (name: string): string | undefined => {
+    const intro = intros.get(name);
+    intros.delete(name);
+    return findSession(name)?.connected ? intro : undefined;
+  };
 
-  /** Connects (or re-connects) a catalog project and adds it to the session. */
-  const connect = async (name: string, signal?: AbortSignal): Promise<{ rt: SessionProject; already: boolean; unavailableCwd?: string }> => {
+  const describe = (rt: SessionProject, saved = catalog().projects): string =>
+    describeProject(rt.name, rt.parsed?.command ?? saved[rt.name]?.ssh ?? "not saved", rt.cwd);
+
+  /** What a connect tells the model, one line per fact; the same for an explicit connect and an automatic reconnect. `header` is the first line. */
+  const connectReport = (rt: SessionProject, header: string, unavailableCwd?: string): string => {
+    const project = catalog().projects[rt.name];
+    const lines = [header];
+    if (unavailableCwd) lines.push(`SSH remote directory unavailable: ${unavailableCwd}; connected ${rt.name} in default directory ${rt.cwd}`);
+    if (project?.guard) lines.push(`Guard: ${project.guard} (${guardMeaning(project.guard)})`);
+    if (project?.note) lines.push(`Note: ${project.note}`);
+    lines.push(connectContextText(rt));
+    lines.push(`Memory file: ${projectMemoryPath(MEMORY_DIR, rt.name)} (edit it with the local Edit tool only when the user asks to remember or forget something).`);
+    return lines.join("\n");
+  };
+
+  /** Connects (or re-connects) a catalog project and adds it to the session; `startCwd` is the directory to resolve first (default: the session's, else the saved one). */
+  const connectNow = async (name: string, signal?: AbortSignal, startCwd?: string): Promise<ConnectOutcome> => {
     const saved = catalog();
     const project = saved.projects[name];
     if (!project) throw new Error(unknownProjectMessage(saved, name));
@@ -308,6 +341,7 @@ export function createSession(deps: SessionDeps) {
     const key = poolKey(parsed);
     let rt = findSession(name);
     if (rt?.connected && rt.key === key && pool.get(key)) {
+      rt.disconnectedByRequest = undefined;
       await loadContext(rt);
       return { rt, already: true };
     }
@@ -315,14 +349,14 @@ export function createSession(deps: SessionDeps) {
     const started = generation;
     try {
       const conn = await untilAborted(pool.acquire(parsed, uiFor(signal)), signal);
-      resolved = await resolveCwd(conn.client, rt?.cwd ?? project.cwd);
+      resolved = await resolveCwd(conn.client, startCwd ?? rt?.cwd ?? project.cwd);
       if (generation !== started) throw new Error("The session was reset while connecting; connect again.");
     } catch (error) {
       if (!connectedUsing(key).length) pool.close(key);
       throw error;
     }
     const previousKey = rt?.connected ? rt.key : undefined;
-    if (rt) Object.assign(rt, { cwd: resolved.cwd, connected: true, key, parsed, home: undefined });
+    if (rt) Object.assign(rt, { cwd: resolved.cwd, connected: true, key, parsed, home: undefined, disconnectedByRequest: undefined });
     else projects.push(rt = { name, cwd: resolved.cwd, connected: true, key, parsed });
     if (previousKey && previousKey !== key) closeIfUnused(previousKey);
     persist();
@@ -330,12 +364,37 @@ export function createSession(deps: SessionDeps) {
     return { rt, already: false, unavailableCwd: resolved.unavailableCwd };
   };
 
+  /** One attempt per project at a time. An automatic attempt leaves the text the next result naming the project starts with. */
+  const connectShared = (name: string, signal?: AbortSignal, options: { cwd?: string; auto?: boolean } = {}): Promise<ConnectOutcome> => {
+    const running = connecting.get(name);
+    if (running) return running;
+    const started = generation;
+    const attempt: Promise<ConnectOutcome> = (async () => {
+      const outcome = await connectNow(name, signal, options.cwd);
+      if (options.auto && generation === started) intros.set(name, connectReport(outcome.rt, reconnectedLine(describe(outcome.rt)), outcome.unavailableCwd));
+      return outcome;
+    })().finally(() => { if (connecting.get(name) === attempt) connecting.delete(name); });
+    connecting.set(name, attempt);
+    return attempt;
+  };
+
+  /** The text of an explicit connect (or "already connected") result. */
+  const connect = async (name: string, signal?: AbortSignal): Promise<string> => {
+    const { rt, already, unavailableCwd } = await connectShared(name, signal);
+    return connectReport(rt, already ? alreadyConnectedLine(describe(rt)) : connectedLine(describe(rt)), unavailableCwd);
+  };
+
   const disconnect = async (name: string, forgetCredentials = false): Promise<void> => {
-    const rt = findSession(name);
-    const parsed = rt?.parsed ?? (() => { try { return parseSshCommand(catalog().projects[name]?.ssh ?? ""); } catch { return undefined; } })();
-    if (!rt && !(forgetCredentials && parsed)) throw new Error(`Project "${name}" is not in this session`);
+    let rt = findSession(name);
+    const saved = catalog().projects[name];
+    const parsed = rt?.parsed ?? (() => { try { return parseSshCommand(saved?.ssh ?? ""); } catch { return undefined; } })();
+    if (!rt && !(forgetCredentials && parsed) && !saved) throw new Error(`Project "${name}" is not in this session`);
+    // A saved project this process never connected may have been used earlier in the conversation: remember that the user turned it off.
+    if (!rt && saved) projects.push(rt = { name, cwd: saved.cwd, connected: false });
     if (rt) {
       rt.connected = false;
+      rt.disconnectedByRequest = true;
+      intros.delete(name);
       redeliver.delete(name);
       dropContext(name);
       await stopForwards(name);
@@ -350,6 +409,7 @@ export function createSession(deps: SessionDeps) {
     const rt = findSession(name);
     if (rt) {
       rt.connected = false;
+      intros.delete(name);
       redeliver.delete(name);
       dropContext(name);
       await stopForwards(name);
@@ -371,15 +431,41 @@ export function createSession(deps: SessionDeps) {
 
   // ---- project lookup ------------------------------------------------------------------------------------
 
-  /** The connected project a tool call names; never falls back to local. */
-  const resolveProject = (value: unknown): SessionProject => {
+  /** The saved projects a transcript scan finds used in this conversation, from the transcript the SessionStart hook recorded for this Claude Code process. */
+  const usedInConversation = (): Map<string, UsedProject> => {
+    const saved = catalog().projects;
+    const ssh = (name: string): string | undefined => { try { return saved[name] ? parseSshCommand(saved[name]!.ssh).command : undefined; } catch { return undefined; } };
+    try {
+      const path = readHookFile(claudePid)?.transcriptPath;
+      if (!path) return new Map();
+      const { size, mtimeMs } = statSync(path);
+      const cache = transcriptCache;
+      if (cache?.path === path && cache.size === size && cache.mtimeMs === mtimeMs) return cache.used;
+      const used = usedProjects(readFileSync(path, "utf8"), ssh);
+      transcriptCache = { path, size, mtimeMs, used };
+      return used;
+    } catch { return new Map(); } // no hook file or transcript: nothing is known to be used
+  };
+
+  /**
+   * The connected project a tool call names; never falls back to local. A saved project that is not connected reconnects here when
+   * it was used earlier in this conversation (a dropped connection, or a server restarted under the same conversation), unless the user disconnected it.
+   */
+  const ensureProject = async (value: unknown, signal?: AbortSignal): Promise<SessionProject> => {
     if (typeof value !== "string" || !value.trim()) throw new Error("project is required: the name of a remote project connected in this session.");
     if (value === "local") throw new Error(`"local" is this machine; use Claude Code's own tools for local files and commands.`);
     const rt = findSession(value);
     if (rt?.connected) return rt;
     const saved = catalog();
-    if (rt || saved.projects[value]) throw new Error(notConnectedMessage(value));
-    throw new Error(unknownProjectMessage(saved, value));
+    if (!saved.projects[value]) throw new Error(rt ? notConnectedMessage(value) : unknownProjectMessage(saved, value));
+    // This process's own state wins; only a project it has never seen is looked up in the transcript.
+    const used = rt ? undefined : usedInConversation().get(value);
+    if (rt ? rt.disconnectedByRequest : !used) throw new Error(notConnectedMessage(value));
+    try { return (await connectShared(value, signal, { cwd: used?.cwd, auto: true })).rt; }
+    catch (error) {
+      if (signal?.aborted) throw error;
+      throw new Error(`Could not reconnect ${value}, which was used earlier in this conversation: ${(error as Error).message}`);
+    }
   };
 
   /** `~` and `~/x` resolve against the remote home (fetched once per project), a leading `@` is dropped, relative paths against the project directory. */
@@ -555,9 +641,9 @@ export function createSession(deps: SessionDeps) {
   const copy = async (fromSpec: unknown, toSpec: unknown, overwrite: boolean, signal?: AbortSignal): Promise<string> => {
     const from = parseCopyEndpoint(fromSpec, "from");
     const to = parseCopyEndpoint(toSpec, "to");
-    const endpoint = (name: string): SessionProject | undefined => name === "local" ? undefined : resolveProject(name);
-    const fromRt = endpoint(from.project);
-    const toRt = endpoint(to.project);
+    const endpoint = async (name: string): Promise<SessionProject | undefined> => name === "local" ? undefined : ensureProject(name, signal);
+    const fromRt = await endpoint(from.project);
+    const toRt = await endpoint(to.project);
     // A readonly destination is refused before anything is opened; a confirm guard asks once the copy is known to be valid.
     if (toRt && guardVerdict(catalog().projects[toRt.name]?.guard, "copy") === "block") throw new Error(guardBlocked(toRt.name, "copy"));
     const fromLabel = `${from.project}:${from.path}`;
@@ -605,6 +691,9 @@ export function createSession(deps: SessionDeps) {
     delivered.clear();
     redeliver.clear();
     reconnecting.clear();
+    connecting.clear();
+    intros.clear();
+    transcriptCache = undefined;
     pendingNotes.length = 0;
     credentials.passwords.clear();
     credentials.keyPassphrases.clear();
@@ -621,8 +710,8 @@ export function createSession(deps: SessionDeps) {
   };
 
   return {
-    localCwd, claudePid, catalog, projects, findSession, requireConnected, withReconnect, resolveProject, remotePath,
-    connect, disconnect, remove, chdir, describe, switchContextText, connectContextText, markContextDelivered, takeRedelivery, contextCompacted, cachedInstructions, memorySnapshot, memoryReport,
+    localCwd, claudePid, catalog, projects, findSession, requireConnected, withReconnect, ensureProject, remotePath,
+    connect, disconnect, remove, chdir, describe, switchContextText, connectContextText, markContextDelivered, takeIntro, takeRedelivery, contextCompacted, cachedInstructions, memorySnapshot, memoryReport,
     forward, forwardsOf, stopForwards, persist, statusText, enforceGuard, copy, announce, takeNotes, reset, shutdown,
   };
 }

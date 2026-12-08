@@ -7,7 +7,7 @@ export const REMOTE_ACTIONS = ["list", "connect", "disconnect", "status", "chdir
 
 export function serverInstructions(savedCount: number): string {
   return `Tools for saved remote SSH projects. Claude Code's built-in tools act only on this machine: use these tools, with project=<name>, for anything on a remote project, and never reach remote paths through local tools.
-- Sessions start with nothing connected. remote(action="list") shows saved projects; remote(action="connect", name=<exact name>) connects one and returns its AGENTS.md and CLAUDE.md instructions and memory: follow them while working there. Tools fail for projects not connected in this session.
+- remote(action="list") shows saved projects; remote(action="connect", name=<exact name>) connects one and returns its AGENTS.md and CLAUDE.md instructions and memory: follow them while working there. A project already used in this conversation reconnects by itself when a tool names it (its instructions come back with that result); any other project needs connect first.
 - Stay connected for the whole session (connections are pooled and cheap); disconnect only when the user asks.
 - Relative paths resolve against the project's directory (change it with remote action="chdir"); every bash call starts there.
 - Guards: readonly blocks write/edit and asks the user before bash that is not read-only; confirm asks before write/edit/bash. Never retry a blocked or declined call.
@@ -57,3 +57,32 @@ export const PARAM = {
   to: "copy destination file, same form",
   overwrite: "copy: replace an existing destination",
 } as const;
+
+// ---- project lines ---------------------------------------------------------------------------------------
+// Connect results are what a transcript scan reads the working directory back from (transcript.ts): builders and parser live together.
+
+export const describeProject = (name: string, sshCommand: string, cwd: string): string => `${name} (${sshCommand}, ${cwd})`;
+export const connectedLine = (description: string): string => `Connected ${description}`;
+export const alreadyConnectedLine = (description: string): string => description.replace(" (", " is already connected (");
+const RECONNECT_HEAD = "[remote] Reconnected ";
+const RECONNECT_TAIL = " (used earlier in this conversation).";
+export const reconnectedLine = (description: string): string => `${RECONNECT_HEAD}${description}${RECONNECT_TAIL}`;
+export const reconnectedPrefix = (name: string): string => `${RECONNECT_HEAD}${name} (`;
+export const chdirLine = (name: string, cwd: string): string => `${name} working directory: ${cwd}`;
+
+/** The working directory a result line states for `name` (a connect, already-connected, reconnect or chdir line), else undefined. */
+export function cwdOfLine(line: string, name: string, sshCommand: string): string | undefined {
+  const chdir = chdirLine(name, "");
+  if (line.startsWith(chdir)) return line.slice(chdir.length) || undefined;
+  const described = describeProject(name, sshCommand, "").slice(0, -1); // `name (ssh, `
+  for (const prefix of [connectedLine(described), alreadyConnectedLine(described), RECONNECT_HEAD + described]) {
+    if (!line.startsWith(prefix)) continue;
+    let rest = line.slice(prefix.length);
+    if (rest.endsWith(RECONNECT_TAIL)) rest = rest.slice(0, -RECONNECT_TAIL.length);
+    return rest.length > 1 && rest.endsWith(")") ? rest.slice(0, -1) : undefined;
+  }
+  return undefined;
+}
+
+/** Added to the model's context by the SessionStart hook on every start, resume, clear and compaction. */
+export const SESSION_RULE = "ssh-remote plugin: for saved remote SSH projects use its tools (mcp__plugin_ssh-remote_ssh__*). If they are missing or keep failing, tell the user (in the terminal app, /mcp reconnects them); do not work around them with ssh or scp in Bash.";

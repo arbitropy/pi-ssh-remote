@@ -1,1 +1,1 @@
-{"hooks":{"SessionStart":[{"matcher":"clear|resume","hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/bin/ssh-remote\" reset-session","timeout":5}]},{"matcher":"compact","hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/bin/ssh-remote\" reset-session --compact","timeout":5}]}]}}
+{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/bin/ssh-remote\" session-start","timeout":5}]}]}}

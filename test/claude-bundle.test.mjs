@@ -41,19 +41,15 @@ test("plugin manifest matches package.json and the files it needs exist", () => 
   assert.equal(market.plugins[0].description, manifest.description);
 });
 
-test("hooks/hooks.json resets the session on /clear and /resume and re-delivers context after compaction", () => {
+test("hooks/hooks.json has one SessionStart hook for every source: transcript path, reset on /clear and /resume, context after compaction, the rule", () => {
   const file = join(plugin, "hooks", "hooks.json");
   assert.ok(existsSync(file), "hooks/hooks.json is missing");
-  const [entry, compact, ...others] = json(file).hooks.SessionStart;
+  const [entry, ...others] = json(file).hooks.SessionStart;
   assert.equal(others.length, 0);
-  assert.equal(entry.matcher, "clear|resume");
+  assert.equal(entry.matcher, undefined, "no matcher: every source");
   assert.equal(entry.hooks.length, 1);
   assert.equal(entry.hooks[0].type, "command");
-  assert.match(entry.hooks[0].command, /bin\/ssh-remote" reset-session$/);
-  assert.match(entry.hooks[0].command, /\$\{CLAUDE_PLUGIN_ROOT\}/);
-  assert.equal(compact.matcher, "compact");
-  assert.equal(compact.hooks.length, 1);
-  assert.equal(compact.hooks[0].type, "command");
-  assert.equal(compact.hooks[0].timeout, 5);
-  assert.match(compact.hooks[0].command, /^"\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/ssh-remote" reset-session --compact$/);
+  assert.equal(entry.hooks[0].timeout, 5);
+  assert.equal(entry.hooks[0].command, '"${CLAUDE_PLUGIN_ROOT}/bin/ssh-remote" session-start');
+  assert.deepEqual(Object.keys(json(file).hooks), ["SessionStart"]);
 });

@@ -9,19 +9,18 @@ import { DEFAULT_MAX_BYTES, formatSize } from "../../src/truncate.ts";
 import {
   applyProjectFields, configuredOutputLimits, saveCatalog, unknownProjectMessage, validateProjectName, type ProjectFields,
 } from "../../src/catalog.ts";
-import { formatMemoryEntries, projectMemoryPath } from "../../src/memory.ts";
+import { formatMemoryEntries } from "../../src/memory.ts";
 import { formatSwitchContext, sameInstructionPaths } from "../../src/context.ts";
 import {
   DEFAULT_REMOTE_TIMEOUT_SECONDS, execRemote, isDirectoryMode, limitRemoteToolResult, openAbortableExec, OUTPUT_FOOTER_RESERVE_BYTES,
   REMOTE_SEARCH_TIMEOUT_SECONDS, remoteCommandLine, RemoteExecAccumulator, runExecChannel, sftpCall, sftpStat, untilAborted, withSftp, writeRemoteFileAtomic,
 } from "../../src/exec.ts";
 import { buildFindScript, buildGrepScript, FIND_DEFAULT_LIMIT, GrepCollector, grepLimits, GREP_DEFAULT_LIMIT, LineSplitter, parseFindOutput } from "../../src/remote-search.ts";
-import { guardMeaning } from "../../src/guard.ts";
-import { MAX_COPY_BYTES } from "../../src/copy.ts";
+import { MAX_COPY_BYTES, parseCopyEndpoint } from "../../src/copy.ts";
 import { formatSavedList } from "./format.ts";
-import { CONFIG_FILE, MEMORY_DIR } from "./paths.ts";
+import { CONFIG_FILE } from "./paths.ts";
 import type { Session, SessionProject } from "./session.ts";
-import { PARAM, REMOTE_ACTIONS, toolDescriptions } from "./text.ts";
+import { chdirLine, PARAM, REMOTE_ACTIONS, toolDescriptions } from "./text.ts";
 
 export type ContentItem = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 export interface ToolResult { content: ContentItem[]; isError?: boolean }
@@ -148,7 +147,7 @@ case "$m" in
 esac`;
 
 async function read(session: Session, args: Args, signal?: AbortSignal): Promise<ToolResult> {
-  const rt = session.resolveProject(args.project);
+  const rt = await session.ensureProject(args.project, signal);
   const filePath = reqString(args, "file_path");
   const offset = optInt(args, "offset", 1);
   const limit = optInt(args, "limit", 1);
@@ -191,7 +190,7 @@ async function readImage(session: Session, rt: SessionProject, path: string, mim
 // ---- write and edit ----------------------------------------------------------------------------------------
 
 async function write(session: Session, args: Args, signal?: AbortSignal): Promise<ToolResult> {
-  const rt = session.resolveProject(args.project);
+  const rt = await session.ensureProject(args.project, signal);
   const filePath = reqString(args, "file_path");
   const content = reqString(args, "content");
   await session.enforceGuard("write", rt, { path: filePath, content }, signal);
@@ -215,7 +214,7 @@ const toCrlf = (value: string): string => value.replace(/\r?\n/g, "\r\n");
 const cut = (value: string): string => value.slice(0, 200);
 
 async function edit(session: Session, args: Args, signal?: AbortSignal): Promise<ToolResult> {
-  const rt = session.resolveProject(args.project);
+  const rt = await session.ensureProject(args.project, signal);
   const filePath = reqString(args, "file_path");
   const oldString = reqString(args, "old_string");
   const newString = reqString(args, "new_string");
@@ -304,7 +303,7 @@ function streamStdin(stream: ClientChannel, path: string, signal?: AbortSignal):
 }
 
 async function bash(session: Session, args: Args, signal?: AbortSignal): Promise<ToolResult> {
-  const rt = session.resolveProject(args.project);
+  const rt = await session.ensureProject(args.project, signal);
   const command = reqString(args, "command");
   const requested = args.timeout === undefined ? DEFAULT_BASH_TIMEOUT_MS : args.timeout;
   if (typeof requested !== "number" || !(requested > 0)) throw new Error("Invalid argument: timeout must be a number of milliseconds greater than 0.");
@@ -373,7 +372,7 @@ async function captureScript(session: Session, rt: SessionProject, script: strin
 // Reproduces ripgrep's output (or GNU grep's when rg is missing) over one exec channel; the remote process is
 // stopped as soon as the match limit and its trailing context are satisfied.
 async function grep(session: Session, args: Args, signal?: AbortSignal): Promise<ToolResult> {
-  const rt = session.resolveProject(args.project);
+  const rt = await session.ensureProject(args.project, signal);
   const pattern = reqString(args, "pattern");
   if (!pattern) throw new Error("Invalid argument: pattern must not be empty.");
   const params = {
@@ -426,7 +425,7 @@ async function grep(session: Session, args: Args, signal?: AbortSignal): Promise
 }
 
 async function glob(session: Session, args: Args, signal?: AbortSignal): Promise<ToolResult> {
-  const rt = session.resolveProject(args.project);
+  const rt = await session.ensureProject(args.project, signal);
   const pattern = reqString(args, "pattern");
   if (!pattern) throw new Error("Invalid argument: pattern must not be empty.");
   const limit = optInt(args, "limit", 1) ?? FIND_DEFAULT_LIMIT;
@@ -457,15 +456,7 @@ async function remote(session: Session, args: Args, signal?: AbortSignal): Promi
       return text(await session.statusText(signal));
     case "connect": {
       need("name");
-      const { rt, already, unavailableCwd } = await session.connect(name, signal);
-      const project = session.catalog().projects[name];
-      const lines = [already ? session.describe(rt).replace(" (", " is already connected (") : `Connected ${session.describe(rt)}`];
-      if (unavailableCwd) lines.push(`SSH remote directory unavailable: ${unavailableCwd}; connected ${name} in default directory ${rt.cwd}`);
-      if (project?.guard) lines.push(`Guard: ${project.guard} (${guardMeaning(project.guard)})`);
-      if (project?.note) lines.push(`Note: ${project.note}`);
-      lines.push(session.connectContextText(rt));
-      lines.push(`Memory file: ${projectMemoryPath(MEMORY_DIR, name)} (edit it with the local Edit tool only when the user asks to remember or forget something).`);
-      return text(lines.join("\n"));
+      return text(await session.connect(name, signal));
     }
     case "disconnect":
       await session.disconnect(need("name"));
@@ -476,7 +467,7 @@ async function remote(session: Session, args: Args, signal?: AbortSignal): Promi
     case "chdir": {
       need("name");
       if (!fields.cwd) throw new Error("cwd is required for chdir");
-      const rt = session.resolveProject(name);
+      const rt = await session.ensureProject(name, signal);
       const before = session.cachedInstructions(rt);
       const resolved = await session.chdir(rt, fields.cwd);
       const after = session.cachedInstructions(rt);
@@ -486,7 +477,7 @@ async function remote(session: Session, args: Args, signal?: AbortSignal): Promi
         extra = after.length ? formatSwitchContext(rt.name, after, undefined) : `No project instructions found for ${resolved}.`;
         if (after.length) session.markContextDelivered(rt);
       }
-      return text([`${rt.name} working directory: ${resolved}`, extra].filter(Boolean).join("\n"));
+      return text([chdirLine(rt.name, resolved), extra].filter(Boolean).join("\n"));
     }
     case "memory": {
       need("name");
@@ -499,7 +490,7 @@ async function remote(session: Session, args: Args, signal?: AbortSignal): Promi
       return text(await session.copy(args.from, args.to, optBool(args, "overwrite") === true, signal));
     case "forward":
       need("name");
-      return text(await session.forward(session.resolveProject(name), fields.forwards));
+      return text(await session.forward(await session.ensureProject(name, signal), fields.forwards));
     case "unforward":
       await session.stopForwards(name || undefined);
       return text(name ? `Closed port forwards for ${name}.` : "Closed all port forwards.");
@@ -548,9 +539,23 @@ export async function callTool(session: Session, name: string, args: unknown, si
     if (signal?.aborted) return fail("Aborted");
     result = fail(error instanceof Error ? error.message : String(error));
   }
-  // After a compaction the first result for a project starts with its instructions and memory again.
-  const input = (args ?? {}) as Args;
-  const target = typeof input.project === "string" ? input.project : name === "remote" && typeof input.name === "string" ? input.name : undefined;
-  const again = target === undefined ? undefined : session.takeRedelivery(target);
-  return again === undefined ? result : prependText(result, again, "\n\n");
+  // The first result naming a project after an automatic reconnect (or, after a compaction, the first for each connected project)
+  // starts with its instructions and memory; the reconnect text already holds them.
+  const prefixes = projectsNamed(name, (args ?? {}) as Args)
+    .map((project) => session.takeIntro(project) ?? session.takeRedelivery(project))
+    .filter((prefix): prefix is string => prefix !== undefined);
+  return prefixes.length ? prependText(result, prefixes.join("\n\n"), "\n\n") : result;
+}
+
+/** The projects a call names: `project`, the `name` of a remote action, and the two sides of a copy. */
+function projectsNamed(tool: string, input: Args): string[] {
+  if (typeof input.project === "string") return [input.project];
+  if (tool !== "remote") return [];
+  const names = typeof input.name === "string" ? [input.name] : [];
+  if (input.action === "copy") {
+    for (const [spec, param] of [[input.from, "from"], [input.to, "to"]] as const) {
+      try { names.push(parseCopyEndpoint(spec, param).project); } catch { /* invalid copy arguments: the call itself fails */ }
+    }
+  }
+  return [...new Set(names)];
 }

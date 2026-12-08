@@ -26,3 +26,5 @@ export const KNOWN_HOSTS_FILE = join(stateDir(), "ssh-remote-known-hosts.json");
 export const runtimeDir = (): string => join(process.env.XDG_RUNTIME_DIR || tmpdir(), `ssh-remote-claude-${process.getuid?.() ?? "user"}`);
 
 export const sessionFile = (claudePid: number): string => join(runtimeDir(), `${claudePid}.json`);
+/** Written by the SessionStart hook (`ssh-remote session-start`): where this Claude Code process's conversation transcript is. Belongs to Claude Code's process, not to a server. */
+export const hookFile = (claudePid: number): string => join(runtimeDir(), `${claudePid}.hook.json`);
