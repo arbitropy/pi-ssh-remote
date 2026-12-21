@@ -1,5 +1,6 @@
 // The ssh-remote CLI and status line (claude-code/bin/ssh-remote, dist/cli.mjs), plus the server's status line launcher.
-// No SSH is involved: everything runs against temp state and runtime directories.
+// Everything runs against temp state and runtime directories; hosts are made to refuse at once (ssh config below), so no SSH login happens
+// here (the add/login/logout tests that do log in are in openssh.test.mjs).
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -25,7 +26,9 @@ const uid = process.getuid?.() ?? "user";
 function env(extra = {}) {
   const state = tmp("cli-state-");
   const xdg = tmp("cli-xdg-");
-  return { state, xdg, env: { PATH: process.env.PATH, HOME: tmp("cli-home-"), SSH_REMOTE_STATE_DIR: state, XDG_RUNTIME_DIR: xdg, ...extra } };
+  const sshConfig = join(tmp("cli-ssh-"), "config");
+  writeFileSync(sshConfig, "Host *\n  HostName 127.0.0.1\n  Port 1\n  ConnectTimeout 3\n");
+  return { state, xdg, env: { PATH: process.env.PATH, HOME: tmp("cli-home-"), SSH_REMOTE_STATE_DIR: state, XDG_RUNTIME_DIR: xdg, SSH_REMOTE_SSH_CONFIG: sshConfig, ...extra } };
 }
 const run = (e, args, options = {}) => spawnSync(CLI, args, { env: e, encoding: "utf8", input: options.input ?? "", timeout: 20_000 });
 const ok = (e, args) => { const r = run(e, args); assert.equal(r.status, 0, `ssh-remote ${args.join(" ")}: ${r.stderr}`); return r.stdout; };
@@ -39,7 +42,7 @@ function writeSession(xdg, claudePid, { serverPid = process.pid, stateDir = "/st
 t("add, list, edit, memory and remove round trip", () => {
   const { env: e, state } = env();
   assert.match(ok(e, []), new RegExp(`^State: ${state}\nNo remote projects are saved`));
-  assert.match(ok(e, ["add", "prod", "mock-prod", "/srv/app", "Production", "box"]), /^Saved remote project prod \(ssh mock-prod, \/srv\/app\)/);
+  assert.match(ok(e, ["add", "prod", "mock-prod", "/srv/app", "Production", "box"]), /^Saved prod, but could not reach it now: ssh: connect to host 127\.0\.0\.1 port 1: Connection refused\. Check that the host is on and reachable\.\n$/);
   ok(e, ["add", "staging", "me@host.example", "~"]);
   assert.match(ok(e, ["edit", "prod", "guard=readonly", "local=/work/app", "note=Prod box", "2"]), /Updated remote project prod \(ssh mock-prod, \/srv\/app; Prod box 2\)\. Guard changes apply to the running Claude Code session at once/);
   const listing = ok(e, ["list"]);
@@ -93,13 +96,14 @@ t("errors: validation, duplicates, unknown projects, usage", () => {
 t("status, list and edits use the session's state dir when CLAUDE_PID has a live session", () => {
   const { env: e, xdg } = env();
   const sessionState = tmp("cli-session-state-");
-  const other = { ...e, CLAUDE_PID: "4242" };
+  const { SSH_REMOTE_STATE_DIR: _unset, ...withoutState } = e; // a state dir set on purpose would win over the session's (tested below)
+  const other = { ...withoutState, CLAUDE_PID: "4242" };
   writeSession(xdg, 4242, { stateDir: sessionState, projects: [{ name: "prod", cwd: "/srv/app/sub", connected: true, guard: "readonly" }, { name: "staging", cwd: "/w", connected: false }] });
   ok(other, ["add", "prod", "mock-prod", "/srv/app"]);
   ok(other, ["add", "staging", "mock-staging", "/w"]);
   ok(other, ["add", "bench", "mock-bench", "~"]);
   assert.ok(existsSync(join(sessionState, "ssh-remote-config.json")));
-  assert.equal(existsSync(join(e.SSH_REMOTE_STATE_DIR, "ssh-remote-config.json")), false, "the env state dir is not used while a session exists");
+  assert.equal(existsSync(join(e.SSH_REMOTE_STATE_DIR, "ssh-remote-config.json")), false, "the other state dir is not used while a session exists");
   const listing = ok(other, ["list"]);
   assert.match(listing, new RegExp(`^State: ${sessionState}\n`));
   assert.match(listing, /^prod \| ssh mock-prod \| \/srv\/app\/sub \| connected$/m);
@@ -109,6 +113,31 @@ t("status, list and edits use the session's state dir when CLAUDE_PID has a live
   assert.match(run(other, ["edit", "prod", "ssh=mock-bench"]).stderr, /Project prod is connected; disconnect it before changing ssh/);
   assert.equal(run(other, ["edit", "staging", "ssh=mock-bench"]).status, 0);
   assert.equal(ok(other, ["status"]), `State: ${sessionState}\nprod | /srv/app/sub | connected | guard: readonly\nstaging | /w | disconnected\n`);
+});
+
+t("a state dir set on purpose wins over the one found through CLAUDE_PID's session", () => {
+  const { env: e, xdg, state } = env();
+  const sessionState = tmp("cli-session-state-");
+  writeSession(xdg, 4545, { stateDir: sessionState });
+  const withPid = { ...e, CLAUDE_PID: "4545" };
+  assert.match(ok(withPid, ["list"]), new RegExp(`^State: ${state}\n`), "SSH_REMOTE_STATE_DIR is explicit");
+  const empty = { ...withPid, SSH_REMOTE_STATE_DIR: "" };
+  assert.match(ok(empty, ["list"]), new RegExp(`^State: ${sessionState}\n`), "an empty setting is not explicit");
+  const placeholder = { ...withPid, SSH_REMOTE_STATE_DIR: "${user_config.state_dir}" };
+  assert.match(ok(placeholder, ["list"]), new RegExp(`^State: ${sessionState}\n`), "neither is an unsubstituted plugin placeholder");
+});
+
+t("login and logout need a project or no terminal: clear errors, usage, help", () => {
+  const { env: e, state } = env();
+  writeFileSync(join(state, "ssh-remote-config.json"), JSON.stringify({ version: 2, projects: { prod: { ssh: "ssh mock-prod", cwd: "/srv" } } }));
+  assert.match(run(e, ["login", "prod"]).stderr, /^ssh-remote: ssh-remote login asks its questions in the terminal: run it yourself in a terminal/);
+  assert.equal(run(e, ["login", "prod"]).status, 1);
+  assert.match(run(e, ["login", "nope"]).stderr, /No remote project named "nope"/);
+  assert.equal(run(e, ["login"]).status, 2);
+  assert.equal(run(e, ["logout", "a", "b"]).status, 2);
+  assert.equal(ok(e, ["logout"]), "Ended 0 shared logins.\n");
+  assert.equal(ok(e, ["logout", "prod"]).startsWith("There was no shared login for prod."), true);
+  assert.match(ok(e, ["help"]), /ssh-remote login NAME[\s\S]*ssh-remote logout \[NAME\]/);
 });
 
 t("a session whose server process is gone is ignored", () => {
@@ -178,8 +207,9 @@ test("server: writes the status line launcher into SSH_REMOTE_PLUGIN_DATA and sh
     const shown = spawnSync(launcher, [], { env: { ...e, CLAUDE_PID: String(process.pid) }, encoding: "utf8", input: "{}" });
     assert.equal(shown.status, 0);
     assert.equal(shown.stdout, "", "no projects yet");
-    // the CLI follows the session file, not its own environment
-    ok({ ...e, SSH_REMOTE_STATE_DIR: "/nonexistent-elsewhere", CLAUDE_PID: String(process.pid) }, ["add", "prod", "mock-prod", "/srv/app"]);
+    // without a state dir of its own, the CLI follows the session file
+    const { SSH_REMOTE_STATE_DIR: _unset, ...withoutState } = e;
+    ok({ ...withoutState, CLAUDE_PID: String(process.pid) }, ["add", "prod", "mock-prod", "/srv/app"]);
     assert.ok(existsSync(join(state, "ssh-remote-config.json")));
     const listed = await client.callTool({ name: "remote", arguments: { action: "list" } });
     assert.match(listed.content[0].text, /^prod \| ssh mock-prod \| \/srv\/app \| saved$/m, "the server sees the project the CLI saved");

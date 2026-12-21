@@ -20,7 +20,7 @@ const SUBCOMMANDS: AutocompleteItem[] = [
   { value: "exec", label: "exec", description: "Run a command in the focused project" },
   { value: "forward", label: "forward", description: "Start port forwarding for the focused project" },
   { value: "unforward", label: "unforward", description: "Stop extension-managed port forwards" },
-  { value: "forget", label: "forget", description: "Disconnect and clear cached credentials" },
+  { value: "forget", label: "forget", description: "Disconnect and end the shared login" },
   { value: "ssh", label: "ssh", description: "Quick connect: ssh USER@HOST [-p PORT] [-i KEY] [-J JUMP]" },
   { value: "config", label: "config", description: "Show or change output limits" },
 ];

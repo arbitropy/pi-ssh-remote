@@ -2,10 +2,11 @@
  * Remote execution primitives: exec channels with abort/timeout handling, bounded output accumulation,
  * SFTP helpers, atomic remote writes, and model-output limiting.
  *
- * Operates on a plain ssh2 client; it knows nothing about projects or focus.
+ * Operates on a `RemoteClient` (src/ssh/openssh.ts); it knows nothing about projects or focus.
  */
 
-import type { Client as SshClient, ClientChannel, SFTPWrapper } from "ssh2";
+import type { SFTPWrapper } from "ssh2";
+import type { RemoteChannel, RemoteClient } from "./ssh/openssh.ts";
 import { closeSync, mkdtempSync, openSync, writeSync } from "node:fs";
 import { join, posix } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -33,8 +34,10 @@ export function withRemoteTimeout(command: string, timeoutSeconds: number): stri
 
 // `exec` replaces the login shell with `timeout`, so a TERM signal request on the channel reaches
 // the whole process tree instead of only the shell.
-export function remoteCommandLine(command: string, timeoutSeconds: number, cwd?: string): string {
-  return `${cwd === undefined ? "" : `cd -- ${quote(cwd)} && `}exec ${withRemoteTimeout(command, timeoutSeconds)}`;
+// With `mergeStderr` the command's stderr (and `timeout`'s own messages) go to stdout on the remote, so one stream has the
+// exact order; only the bash tools, which show both together, use it.
+export function remoteCommandLine(command: string, timeoutSeconds: number, cwd?: string, options: { mergeStderr?: boolean } = {}): string {
+  return `${cwd === undefined ? "" : `cd -- ${quote(cwd)} && `}exec ${withRemoteTimeout(command, timeoutSeconds)}${options.mergeStderr ? " 2>&1" : ""}`;
 }
 
 
@@ -140,7 +143,7 @@ export class RemoteExecAccumulator {
 }
 
 export function execRemote(
-  client: SshClient,
+  client: RemoteClient,
   command: string,
   allowFailure = false,
   timeoutSeconds = DEFAULT_REMOTE_TIMEOUT_SECONDS,
@@ -190,9 +193,9 @@ export function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Prom
 }
 
 // Opens an exec channel; a channel that arrives after an abort is closed instead of returned.
-export function openAbortableExec(client: SshClient, command: string, signal?: AbortSignal): Promise<ClientChannel> {
+export function openAbortableExec(client: RemoteClient, command: string, signal?: AbortSignal): Promise<RemoteChannel> {
   if (signal?.aborted) return Promise.reject(abortedError());
-  return untilAborted(new Promise<ClientChannel>((resolve, reject) =>
+  return untilAborted(new Promise<RemoteChannel>((resolve, reject) =>
     client.exec(command, (error, stream) => {
       if (error) return reject(error);
       if (signal?.aborted) {
@@ -204,12 +207,12 @@ export function openAbortableExec(client: SshClient, command: string, signal?: A
 }
 
 // Asks the remote process to stop, then closes the channel. Closing alone never signals a
-// process that has no pty, so TERM is sent first (SSH "signal" request). Commands are started
-// as `exec timeout ... bash -lc CMD`: the exec makes `timeout` the channel's process, and
-// `timeout` runs the command in its own process group and forwards TERM to the whole group.
-// Limitation: servers older than OpenSSH 7.9 ignore signal requests; the process then keeps
-// running until its own remote timeout, which still bounds it.
-export function stopRemoteProcess(stream: ClientChannel): void {
+// process that has no pty, so TERM is sent first (the transport runs `kill -TERM` on the remote
+// pid it recorded at start). Commands are started as `exec timeout ... bash -lc CMD`: the exec
+// makes `timeout` that process, and `timeout` runs the command in its own process group and
+// forwards TERM to the whole group. If the kill cannot be delivered the process keeps running
+// until its own remote timeout, which still bounds it.
+export function stopRemoteProcess(stream: RemoteChannel): void {
   try { stream.signal("TERM"); } catch { /* channel may already be gone */ }
   try { stream.close(); } catch { /* channel may already be gone */ }
 }
@@ -220,7 +223,7 @@ export function stopRemoteProcess(stream: ClientChannel): void {
 // the "close" event may never arrive, which would leave the tool call (and the caller's
 // stop request) hanging.
 export function runExecChannel(
-  stream: ClientChannel,
+  stream: RemoteChannel,
   timeoutSeconds: number,
   onStdout: (chunk: Buffer) => void,
   onStderr: (chunk: Buffer) => void,
@@ -257,7 +260,7 @@ export function runExecChannel(
 }
 
 export async function execRemoteLimited(
-  client: SshClient,
+  client: RemoteClient,
   command: string,
   timeoutSeconds: number,
   maxLines: number,
@@ -294,11 +297,11 @@ export async function execRemoteLimited(
   return accumulator.finish();
 }
 
-export function getSftp(client: SshClient): Promise<SFTPWrapper> {
+export function getSftp(client: RemoteClient): Promise<SFTPWrapper> {
   return new Promise((resolve, reject) => client.sftp((error, sftp) => error ? reject(error) : resolve(sftp)));
 }
 
-export async function withSftp<T>(client: SshClient, operation: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
+export async function withSftp<T>(client: RemoteClient, operation: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
   const sftp = await getSftp(client);
   try { return await operation(sftp); }
   finally { sftp.end(); }
@@ -312,7 +315,7 @@ export const remoteTempPath = (target: string): string =>
   posix.join(posix.dirname(target), `.${posix.basename(target)}.pi-tmp-${randomBytes(6).toString("hex")}`);
 
 /** Renames `temp` over `target` with posix-rename; only a server without that extension falls back to `mv`. */
-export async function renameOverRemote(client: SshClient, sftp: SFTPWrapper, temp: string, target: string): Promise<void> {
+export async function renameOverRemote(client: RemoteClient, sftp: SFTPWrapper, temp: string, target: string): Promise<void> {
   try { await sftpCall((done) => sftp.ext_openssh_rename(temp, target, done)); }
   catch (error) {
     // A real rename failure must not fall back.
@@ -324,7 +327,7 @@ export async function renameOverRemote(client: SshClient, sftp: SFTPWrapper, tem
 // Writes through a temp sibling and renames it over the target, so an interrupted write never leaves a
 // truncated file. Targets that are not regular files, and directories where a temp file cannot be created, are
 // written in place.
-export async function writeRemoteFileAtomic(client: SshClient, sftp: SFTPWrapper, target: string, content: string | Buffer): Promise<void> {
+export async function writeRemoteFileAtomic(client: RemoteClient, sftp: SFTPWrapper, target: string, content: string | Buffer): Promise<void> {
   const writeInPlace = () => sftpCall((done) => sftp.writeFile(target, content, done));
   let mode: number | undefined;
   try {

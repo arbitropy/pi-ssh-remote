@@ -11,7 +11,8 @@ import * as nodePath from "node:path";
 import { randomBytes } from "node:crypto";
 import { Transform, type Readable, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import type { Client as SshClient, SFTPWrapper } from "ssh2";
+import type { SFTPWrapper } from "ssh2";
+import type { RemoteClient } from "./ssh/openssh.ts";
 import { abortedError, renameOverRemote, sftpCall } from "./exec.ts";
 import { copyDirectoryMessage, copyTooLargeMessage, MAX_COPY_BYTES } from "./copy.ts";
 
@@ -69,7 +70,7 @@ export function localSide(): FileSide {
   };
 }
 
-export function remoteSide(key: string, client: SshClient, sftp: SFTPWrapper): FileSide {
+export function remoteSide(key: string, client: RemoteClient, sftp: SFTPWrapper): FileSide {
   const describe = (attrs: any): FileStat => ({ kind: kindOfMode(attrs.mode), size: Number(attrs.size), mode: attrs.mode });
   const absent = (error: any): undefined => { if (missing(error)) return undefined; throw error; };
   return {

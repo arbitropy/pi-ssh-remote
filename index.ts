@@ -6,7 +6,6 @@
  * This file wires the pieces into Pi: session state, tools, the /remote command, and events.
  */
 
-import type { Client as SshClient, ClientChannel } from "ssh2";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, relative, resolve, sep } from "node:path";
@@ -43,7 +42,8 @@ import { Text, type AutocompleteItem } from "@earendil-works/pi-tui";
 
 import { quote, shellWords } from "./src/shell.ts";
 import { parseSshCommand, poolKey, type ParsedSsh } from "./src/ssh/config.ts";
-import { createSshAuthenticator, type SshCredentialCache } from "./src/ssh/auth.ts";
+import { createOpenSsh, SshLoginError, type LoginRoute, type RemoteChannel, type RemoteClient } from "./src/ssh/openssh.ts";
+import { describeLoginError } from "./src/ssh/login-errors.ts";
 import { buildFindScript, buildGrepScript, GrepCollector, grepLimits, LineSplitter, parseFindOutput } from "./src/remote-search.ts";
 import {
   HOME_CWD, LOCAL_FOCUS, DEFAULT_READ_MAX_LINES, DEFAULT_READ_MAX_BYTES, DEFAULT_EXEC_MAX_LINES, DEFAULT_EXEC_MAX_BYTES,
@@ -65,7 +65,7 @@ import {
   runExecChannel, sftpCall, sftpStat, untilAborted, withSftp, writeRemoteFileAtomic,
   OUTPUT_FOOTER_RESERVE_BYTES,
 } from "./src/exec.ts";
-import { createKnownHosts, createPool, resolveCwd, type ConnectUi, type PoolConn } from "./src/pool.ts";
+import { createPool, resolveCwd, type ConnectUi, type PoolConn } from "./src/pool.ts";
 import { focusLabel, formatProjectList, projectMemorySection, remotePrompt, renderPromptSections, type RemoteView } from "./src/prompt.ts";
 import { parseSessionState, SESSION_STATE_ENTRY_TYPE, type SessionState } from "./src/session.ts";
 import { askSecret, NON_INTERACTIVE_DIALOG_TIMEOUT_MS, previewRemoteOutput, renderRemoteControlCall, renderRemoteControlResult, withProjectPrefix } from "./src/render.ts";
@@ -91,7 +91,7 @@ interface ContextEntry { files: InstructionFile[]; fetchedAt: number }
 interface ForwardEntry { project: string; spec: ForwardSpec; server: Server }
 
 /** Process-level state carried across reload, /new and fork, which re-create the extension. */
-interface CredentialCache extends SshCredentialCache {
+interface ResumeCache {
   projectsResume?: { focus: string; projects: { name: string; cwd: string; connected: boolean; forwards?: string[] }[] };
 }
 
@@ -124,9 +124,8 @@ const REMOTE_ACTIONS = ["list", "add", "edit", "remove", "connect", "disconnect"
 const EVENT_MESSAGE_TYPE = "ssh-remote-event";
 const EVENT_COALESCE_MS = 40;
 const IS_WINDOWS = process.platform === "win32";
-const cacheHost = globalThis as typeof globalThis & { [CACHE_KEY]?: CredentialCache };
-const credentialCache = cacheHost[CACHE_KEY] ??= { passwords: new Map<string, string>(), keyPassphrases: new Map<string, string>() };
-credentialCache.keyPassphrases ??= new Map<string, string>();
+const cacheHost = globalThis as typeof globalThis & { [CACHE_KEY]?: ResumeCache };
+const credentialCache = cacheHost[CACHE_KEY] ??= {};
 
 const firstLine = (text: string): string => text.split("\n")[0] ?? text;
 
@@ -138,7 +137,12 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     startupWarnings.push(...migrateMemories(MEMORY_DIR, missing.map(([name, project]) => ({ name, serverIds: serverIdsForSsh(project.ssh) }))));
   } catch { /* memory import is best effort; the lazy path retries per project */ }
 
-  const auth = createSshAuthenticator(credentialCache);
+  // Logins use the system OpenSSH client and are shared with every other session until idle; prompts go to this UI.
+  const transport = createOpenSsh({ legacyKnownHostsFile: KNOWN_HOSTS_FILE });
+  const routeFor = (ctx: any): LoginRoute => ctx?.hasUI === false ? { kind: "none" } : { kind: "ui", ui: uiFor(ctx) };
+  /** A failed login as the error the user and model see; pi has no login command: connecting again asks again. */
+  const loginFailure = (error: unknown, name: string): Error =>
+    error instanceof SshLoginError ? new Error(describeLoginError(error, { project: name, idle: transport.loginIdle })) : error as Error;
   const localCwd = process.cwd();
   const session: SessionProject[] = [];
   const forwards = new Map<number, ForwardEntry>();
@@ -154,8 +158,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
   const turnBudget = { used: 0 };
 
   const pool = createPool({
-    auth,
-    knownHosts: createKnownHosts(KNOWN_HOSTS_FILE),
+    transport,
     onClose: (conn) => { void handleConnectionDrop(conn); },
   });
 
@@ -261,14 +264,16 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     if (key && !connectedUsing(key).length) pool.close(key);
   };
 
-  // Replaces a dead pooled connection (cached credentials only, no prompts) and re-resolves the cwd of every
+  // Replaces a dead pooled connection (logging in again without prompts) and re-resolves the cwd of every
   // connected project that uses it. Concurrent callers share one attempt per host.
-  const reconnectConn = (rt: SessionProject, stale: SshClient | undefined): Promise<PoolConn> => {
+  const reconnectConn = (rt: SessionProject, stale: RemoteClient | undefined): Promise<PoolConn> => {
     const key = rt.key!;
     const inflight = reconnecting.get(key);
     if (inflight) return inflight;
     const attempt = (async () => {
-      const conn = await pool.reconnect(rt.parsed!, stale);
+      let conn: PoolConn;
+      try { conn = await pool.reconnect(rt.parsed!, stale); }
+      catch (error) { throw loginFailure(error, rt.name); }
       const notes: string[] = [];
       for (const project of connectedUsing(key)) {
         const resolved = await resolveCwd(conn.client, project.cwd);
@@ -307,7 +312,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     }
   }
 
-  const withReconnect = async <T>(rt: SessionProject, operation: (client: SshClient) => Promise<T>, signal?: AbortSignal): Promise<T> => {
+  const withReconnect = async <T>(rt: SessionProject, operation: (client: RemoteClient) => Promise<T>, signal?: AbortSignal): Promise<T> => {
     requireConnected(rt);
     if (signal?.aborted) throw abortedError();
     const first = (rt.key ? pool.get(rt.key) : undefined) ?? await untilAborted(reconnectConn(rt, undefined), signal);
@@ -329,7 +334,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
 
   // One round trip: a POSIX sh script prints every applicable AGENTS.md/CLAUDE.md. Concurrent callers for the
   // same (project, cwd) share one fetch. A failure rejects and leaves the previous cache entry in place.
-  const refreshContext = (rt: SessionProject, client: SshClient, timeoutSeconds = CONTEXT_FETCH_TIMEOUT_SECONDS): Promise<ContextEntry> => {
+  const refreshContext = (rt: SessionProject, client: RemoteClient, timeoutSeconds = CONTEXT_FETCH_TIMEOUT_SECONDS): Promise<ContextEntry> => {
     const key = contextKey(rt);
     const inflight = contextFetches.get(key);
     if (inflight) return inflight;
@@ -351,7 +356,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
   };
 
   /** Refreshes the project's instruction files; never throws. A failure is kept in `rt.contextError` and the stale cache stays. */
-  const loadContext = async (rt: SessionProject, client?: SshClient): Promise<void> => {
+  const loadContext = async (rt: SessionProject, client?: RemoteClient): Promise<void> => {
     try {
       if (client) await refreshContext(rt, client);
       else await withReconnect(rt, (live) => refreshContext(rt, live));
@@ -425,12 +430,12 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     transientStatus(`connecting ${name}…`);
     let resolved: { cwd: string; unavailableCwd?: string };
     try {
-      const conn = await pool.acquire(parsed, uiFor(ctx));
+      const conn = await pool.acquire(parsed, routeFor(ctx));
       resolved = await resolveCwd(conn.client, rt?.cwd ?? project.cwd);
     } catch (error) {
       if (!connectedUsing(key).length) pool.close(key);
       status(ctx);
-      throw error;
+      throw loginFailure(error, name);
     }
     const previousKey = rt?.connected ? rt.key : undefined;
     if (rt) Object.assign(rt, { cwd: resolved.cwd, connected: true, key, parsed });
@@ -473,10 +478,10 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     return rt;
   };
 
-  const disconnectProject = async (name: string, ctx: any, forgetCredentials = false): Promise<void> => {
+  const disconnectProject = async (name: string, ctx: any, endLogin = false): Promise<void> => {
     const rt = findSession(name);
     const parsed = rt?.parsed ?? (() => { try { return parseSshCommand(catalog().projects[name]?.ssh ?? ""); } catch { return undefined; } })();
-    if (!rt && !(forgetCredentials && parsed)) throw new Error(`Project "${name}" is not in this session`);
+    if (!rt && !(endLogin && parsed)) throw new Error(`Project "${name}" is not in this session`);
     if (rt) {
       rt.connected = false;
       dropContext(name);
@@ -484,10 +489,10 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
       closeIfUnused(rt.key);
       if (focus === name) focus = LOCAL_FOCUS;
     }
-    if (forgetCredentials && parsed) for (const hop of [...(parsed.jumps ?? []), parsed]) auth.forget(hop);
+    if (endLogin && parsed) await transport.logout(parsed);
     status(ctx);
     persistSessionState();
-    ctx.ui.notify(forgetCredentials ? `SSH remote ${name} disconnected and cached credentials cleared` : `SSH remote ${name} disconnected (credentials remain cached in memory only)`, "info");
+    ctx.ui.notify(endLogin ? `SSH remote ${name} disconnected and its shared login ended` : `SSH remote ${name} disconnected (its shared login stays up for other sessions until idle)`, "info");
   };
 
   const removeProject = async (name: string, ctx: any): Promise<void> => {
@@ -541,7 +546,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
       throw new Error(`Local port ${spec.localPort} is already forwarded for project ${existing.project}`);
     }
     const server = createServer((socket: Socket) => {
-      void withReconnect(rt, (client) => new Promise<ClientChannel>((resolve, reject) =>
+      void withReconnect(rt, (client) => new Promise<RemoteChannel>((resolve, reject) =>
         client.forwardOut("127.0.0.1", 0, spec.remoteHost, spec.remotePort, (error, stream) =>
           error ? reject(error) : resolve(stream)))).then((stream) => {
             socket.on("error", () => stream.close());
@@ -683,7 +688,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
   type BashExecOptions = Parameters<BashOperations["exec"]>[2];
   const execOnProject = async (rt: SessionProject, command: string, remoteCwd: string, { onData, signal, timeout }: BashExecOptions) => {
     const timeoutSeconds = parseRemoteTimeout(timeout ?? DEFAULT_REMOTE_TIMEOUT_SECONDS);
-    const full = remoteCommandLine(command, timeoutSeconds, remoteCwd);
+    const full = remoteCommandLine(command, timeoutSeconds, remoteCwd, { mergeStderr: true }); // onData gets both streams
     const stream = await withReconnect(rt, (client) => openAbortableExec(client, full, signal), signal);
     const { code, timedOut } = await runExecChannel(stream, timeoutSeconds, onData, onData, signal);
     if (timedOut || code === 124 || code === 137) throw new Error(`timeout:${timeoutSeconds}`);
@@ -1247,7 +1252,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
           const name = params.name ?? (focus !== LOCAL_FOCUS ? focus : undefined);
           if (!name) throw new Error("forget requires name when the focus is local");
           await disconnectProject(name, ctx, true);
-          return actionResult(`Disconnected ${name} and cleared its cached credentials.`);
+          return actionResult(`Disconnected ${name} and ended its shared login.`);
         }
         case "chdir": {
           if (!params.cwd) throw new Error("cwd is required for chdir");
@@ -1373,7 +1378,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
             const name = rest || (focus !== LOCAL_FOCUS ? focus : "");
             if (!name) throw new Error("Usage: /remote forget NAME");
             await disconnectProject(name, ctx, true);
-            return announce(`User disconnected ${name} and cleared its cached credentials`);
+            return announce(`User disconnected ${name} and ended its shared login`);
           }
           case "memory": {
             const name = rest || (focus !== LOCAL_FOCUS ? focus : "");

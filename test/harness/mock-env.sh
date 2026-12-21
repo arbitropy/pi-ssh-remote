@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Mock SSH environment for pi-ssh-remote integration tests.
-# Usage: mock-env.sh {up [--no-known-hosts] | down | status | env | reset-state | flow | prod-sum}
+# The OpenSSH client config and known_hosts live in $ROOT/home/.ssh; SSH_REMOTE_SSH_CONFIG points ssh-remote at them.
+# Usage: mock-env.sh {up [--no-known-hosts] | down | status | env | reset-state | flow | prod-sum | logout-all DIR...}
 set -euo pipefail
 
 ROOT="${MOCK_ROOT:-/tmp/pi-ssh-mock}"
 MOCK_PROVIDER="${MOCK_PROVIDER:-islam}"
 MOCK_MODEL="${MOCK_MODEL:-qwen3.8-27b}"
 MOCK_MODELS_JSON="${MOCK_MODELS_JSON:-/mnt/data/work/Personal/pi-env/profiles/main/models.json}"
-PI_SSH_EXT="${PI_SSH_EXT:-/mnt/data/work/Personal/pi-ssh-remote/index.ts}"
+PI_SSH_EXT="${PI_SSH_EXT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/index.ts}"
 PI_BIN="${PI_BIN:-/mnt/data/work/Personal/pi-env/node_modules/.bin/pi}"
 SSHD=/usr/bin/sshd
 SERVERS=(prod:2231 staging:2232 bench:2233)
@@ -57,7 +58,11 @@ AllowUsers $ME
 Subsystem sftp $sftp
 SetEnv MOCK_HOST=$name
 LogLevel VERBOSE
+MaxStartups 200:30:400
 CONF
+    # Tests fail logins on purpose and in bursts: newer sshd (9.8+) would start dropping this source (PerSourcePenalties).
+    echo "PerSourcePenalties no" >> "$ROOT/conf/$name.conf"
+    "$SSHD" -t -f "$ROOT/conf/$name.conf" 2>/dev/null || sed -i '/^PerSourcePenalties/d' "$ROOT/conf/$name.conf"
   done
 }
 
@@ -141,10 +146,13 @@ PY
   make_repo "$d"
 }
 
+# $1 = skip known hosts (0/1). The OpenSSH client reads $ROOT/home/.ssh/known_hosts (never the real one); with
+# skip the file is empty, so the first connection asks (through SSH_ASKPASS) whether to trust the host key.
 build_home() {
-  local h="$ROOT/home" s name port
+  local skip="${1:-0}" h="$ROOT/home" s name port
   mkdir -p "$h/.ssh"; chmod 700 "$h/.ssh"
   : > "$h/.ssh/config"
+  : > "$h/.ssh/known_hosts"
   for s in "${SERVERS[@]}"; do
     name="${s%%:*}"; port="${s##*:}"
     cat >> "$h/.ssh/config" <<CONF
@@ -154,8 +162,14 @@ Host mock-$name
   User $ME
   IdentityFile $ROOT/keys/client
   IdentitiesOnly yes
+  IdentityAgent none
+  UserKnownHostsFile $h/.ssh/known_hosts
+  GlobalKnownHostsFile /dev/null
 
 CONF
+    if [[ $skip == 0 ]]; then
+      echo "[127.0.0.1]:$port $(awk '{print $1, $2}' "$ROOT/keys/host_$name.pub")" >> "$h/.ssh/known_hosts"
+    fi
   done
   cat >> "$h/.ssh/config" <<CONF
 Host mock-prod-enc
@@ -164,8 +178,11 @@ Host mock-prod-enc
   User $ME
   IdentityFile $ROOT/keys/client_enc
   IdentitiesOnly yes
+  IdentityAgent none
+  UserKnownHostsFile $h/.ssh/known_hosts
+  GlobalKnownHostsFile /dev/null
 CONF
-  chmod 600 "$h/.ssh/config"
+  chmod 600 "$h/.ssh/config" "$h/.ssh/known_hosts"
 }
 
 host_hash_hex() { # pubkey file -> lowercase hex sha256 of key blob
@@ -243,7 +260,7 @@ cmd_up() {
   local s name port out
   for s in "${SERVERS[@]}"; do build_host_tree "${s%%:*}"; done
   build_local_project
-  build_home
+  build_home "$skip"
   build_agent "$skip"
   for s in "${SERVERS[@]}"; do
     name="${s%%:*}"; port="${s##*:}"
@@ -282,6 +299,7 @@ cmd_env() {
 export HOME='$ROOT/home'
 export PI_CODING_AGENT_DIR='$ROOT/agent'
 export MOCK_ROOT='$ROOT'
+export SSH_REMOTE_SSH_CONFIG='$ROOT/home/.ssh/config'
 export PI_SSH_EXT='$PI_SSH_EXT'
 export PI_BIN='$PI_BIN'
 export MOCK_LOCAL_PROJECT='$ROOT/local/project'
@@ -329,6 +347,18 @@ PY
   echo "flow fixture ready: origin $(git -C "$ROOT/flow/origin.git" rev-parse --short HEAD) (main), local/project, hosts/staging/flow, clue at prod logs/error.log:2001"
 }
 
+# Ends every shared login (ControlMaster) whose control socket is in the given runtime directories (or their ssh-remote
+# subdirectory), so a run leaves no ssh processes behind.
+cmd_logout_all() {
+  local d s
+  for d in "$@"; do
+    for s in "$d"/* "$d"/ssh-remote/*; do
+      [[ -S $s ]] && ssh -F /dev/null -O exit -o ControlPath="$s" dummy >/dev/null 2>&1 || true
+    done
+  done
+  return 0
+}
+
 case "${1:-}" in
   up) shift; cmd_up "$@" ;;
   down) cmd_down ;;
@@ -337,5 +367,6 @@ case "${1:-}" in
   reset-state) cmd_reset_state ;;
   flow) cmd_flow ;;
   prod-sum) cmd_prod_sum ;;
-  *) echo "usage: $0 {up [--no-known-hosts]|down|status|env|reset-state|flow|prod-sum}" >&2; exit 2 ;;
+  logout-all) shift; cmd_logout_all "$@" ;;
+  *) echo "usage: $0 {up [--no-known-hosts]|down|status|env|reset-state|flow|prod-sum|logout-all DIR...}" >&2; exit 2 ;;
 esac

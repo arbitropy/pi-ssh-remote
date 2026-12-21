@@ -8,6 +8,8 @@ set -euo pipefail
 ROOT="${MOCK_ROOT:-/tmp/pi-ssh-mock}"
 [[ $# -gt 0 ]] || { echo "usage: $0 CMD [ARGS...]" >&2; exit 2; }
 [[ -d $ROOT/hosts ]] || { echo "isolate: $ROOT/hosts missing; run mock-env.sh up first" >&2; exit 1; }
+# OpenSSH ignores $HOME for its config: the command uses the mock client config (and its known_hosts) unless told otherwise.
+export SSH_REMOTE_SSH_CONFIG="${SSH_REMOTE_SSH_CONFIG:-$ROOT/home/.ssh/config}"
 export ISOLATE_ROOT="$ROOT" ISOLATE_UID="$(id -u)" ISOLATE_GID="$(id -g)"
 exec unshare --user --map-root-user --mount -- bash -c '
   mount -t tmpfs -o mode=755 none "$ISOLATE_ROOT/hosts" || exit 1

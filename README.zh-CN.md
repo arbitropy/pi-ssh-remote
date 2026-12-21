@@ -158,15 +158,20 @@ Pi 只会从本地目录树加载 `AGENTS.md` 和 `CLAUDE.md`，远程项目自�
 
 只有明确要求删除时才会删除。删除项目时其记忆文件会保留。
 
-### 使用私钥文件登录
+### 连接是怎么工作的
 
-通过 `-i` 指定本地私钥：
+`ssh-remote` 使用你自己的 OpenSSH：只要在终端里 `ssh <该项目的目标>` 能连上，项目就能连上（同样的 `~/.ssh/config`、`known_hosts`、密钥、agent 和跳板机）。当 ssh 需要问你什么（信任新主机、密码、密钥 passphrase）时，桌面对话框会询问；pi 在自己的界面里询问；没有桌面时会停下来，并提示你在终端里运行一次 `ssh-remote login <项目>`。同一个登录由所有会话共享（Claude Code 终端应用、Paseo、无头运行、pi），空闲 4 小时后才会结束（设置 `login_idle` / `SSH_REMOTE_LOGIN_IDLE`）。
+
+- **要求：** OpenSSH 8.4 或更新（`ssh` 在 `PATH` 中）；Linux 或 macOS（Windows 请用 WSL）。Linux 桌面需要一个对话框程序：`kdialog`、`zenity` 或 `ssh-askpass`（优先使用你自己的 `SSH_ASKPASS`）；macOS 使用 `osascript`。
+- **设置：** `login_idle`（插件选项或 `SSH_REMOTE_LOGIN_IDLE`，例如 `30m`，默认 `4h`）、`desktop_prompts`（插件选项，或 `SSH_REMOTE_DESKTOP_PROMPTS=false`：从不弹对话框）、`SSH_REMOTE_SSH_CONFIG`（用 `-F` 传给 ssh 的配置文件，代替 `~/.ssh/config`；OpenSSH 读配置时不看 `$HOME`）。
+- **登录：** `ssh-remote login 名称` 在终端里登录并共享该登录；`ssh-remote logout [名称]` 结束某个项目的登录或全部登录。`/remote forget` 和插件的 `forget` action 也会结束该项目主机的登录。
+- **项目的 ssh 字段** 只接受 `-p`、`-l`、`-i`、`-J`（以及 `-o ProxyJump=...`）；其他选项请写进 `~/.ssh/config`。密钥路径必须是绝对路径或以 `~/` 开头。
+- **添加时会检查登录和目录：** Claude Code 插件的 `add`（以及 `ssh-remote add`）会像连接一样登录并查找目录。主机可达但目录不存在时不会保存，并给出主机的 home 和可能的替代目录；主机不可达或登录需要你操作时，项目仍会保存，并说明需要做什么。
+- 旧的 `ssh-remote-known-hosts.json` 中已信任的主机会被自动接受一次（之后 OpenSSH 会把它们记入 `known_hosts`）。
 
 ```text
 /remote ssh -i ~/.ssh/id_ed25519 root@gpu-box.example.com -p 2202
 ```
-
-密钥路径必须是绝对路径或以 `~/` 开头。插件支持未加密私钥和带 passphrase 的私钥；对于加密私钥，Pi 会以遮罩方式询问 passphrase，并仅在当前进程内缓存以便自动重连，`/remote forget` 会清除它。指定 `-i` 后只使用该私钥，不会静默回退到 SSH Agent 或密码；不带 `-i` 时，每台主机依次尝试 SSH Agent、配置或默认私钥，最后才使用缓存密码或询问密码。默认私钥为 `~/.ssh/id_ed25519`、`~/.ssh/id_ecdsa` 和 `~/.ssh/id_rsa`，不存在的文件会跳过。
 
 ## 常见用法
 
@@ -251,7 +256,7 @@ Pi 只会从本地目录树加载 `AGENTS.md` 和 `CLAUDE.md`，远程项目自�
 | `/remote exec [--on NAME] [--timeout S] [--lines N] COMMAND` | 在当前聚焦项目（或指定的会话项目 `NAME`）中执行一次命令 |
 | `/remote forward [MAPPING...]` | 为当前聚焦项目启动端口转发（默认使用其已保存的 `forwards`） |
 | `/remote unforward` | 停止插件创建的端口转发（当前聚焦项目的；焦点为 local 时停止全部） |
-| `/remote forget [NAME]` | 断开连接并清除该项目各跳的内存密码和密钥 passphrase |
+| `/remote forget [NAME]` | 断开连接并结束该项目主机的共享登录（使用该主机的所有会话都需要重新登录） |
 | `/remote ssh ARGS...` | 快捷方式：查找或创建 `ssh ARGS...` 对应的项目（目录 `~`）并连接 |
 | `/remote config` | 查看输出限制、预览行数和配置文件路径 |
 | `/remote config display-lines 10` | 设置默认折叠显示行数（最大 50） |
@@ -327,14 +332,14 @@ Guard 是针对 Agent 误操作的尽力而为的安全网，**不是安全边�
 
 `ssh` 和 `cwd` 必填（`cwd` 可以是 `~`），其余项目字段可选。同一文件还保存命令预览设置和模型输出预算。此外，每个 Pi session 会记录不含凭据的元数据（焦点和本会话的项目及其当前目录），用于 `/resume` 时列出这些项目；它不会自动重新连接。
 
-私钥内容、密码和密钥 passphrase 都不会写入配置文件。插件仅在连接时从本地读取私钥；手动输入的密码和 passphrase 只会缓存在当前 Pi 进程的内存中。
+私钥内容、密码和密钥 passphrase 都不会写入配置文件，也不由本插件保存：认证完全由 OpenSSH 和 ssh-agent 处理。
 
 **从 0.1.x 升级：** 首次启动时，旧的基于 endpoint 的文件会被重写为上述结构。原文件会复制为 `ssh-remote-config.v1.backup.json`（仅在该备份不存在时），每个 endpoint 变成一个项目，名称取自 ssh 别名（`ssh befaq-prod` 变为 `befaq-prod`）或 `user-host`，当前 endpoint 的概念被移除；按主机保存的记忆会复制到 `ssh-remote-memories/projects/NAME.json`（旧文件保留）。无法解析的文件绝不会被覆盖。
 
 ## 安全与输出限制
 
-- 第一次连接新服务器时，需要确认主机密钥；
-- 主机密钥发生变化时，会再次要求确认；
+- 第一次连接新服务器时，由 OpenSSH 询问是否信任主机密钥，并记入 `~/.ssh/known_hosts`；
+- 主机密钥发生变化时会被拒绝，不会发送任何内容；
 - 远程命令默认 30 秒超时；
 - 远程文本读取默认最多返回 400 行或 16 KB，并支持通过 `offset`/`limit` 继续读取；
 - 远程命令默认最多返回最后 200 行或 8 KB；
@@ -354,15 +359,15 @@ Guard 是针对 Agent 误操作的尽力而为的安全网，**不是安全边�
 /remote ssh -o ProxyJump=bastion@gateway.example.com developer@dev.internal
 ```
 
-每一跳独立确认主机密钥、解析 SSH 配置并认证。`-i` 只用于目标主机；跳板机使用自己的配置／默认私钥或 SSH Agent。没有命令行或配置覆盖时，跳板端口默认为 22，用户名默认为本地用户名，而非目标主机用户名。IPv6 跳板地址使用方括号，例如 `user@[2001:db8::1]:2222`。
+每一跳的主机密钥确认和认证都由 OpenSSH 完成，提示的回答方式与目标主机相同。`-i` 按原样传给 ssh。IPv6 跳板地址使用方括号，例如 `user@[2001:db8::1]:2222`。
 
-重连会重新建立同一路径；断开会关闭整条连接链；`/remote forget` 也会清除该路径中跳板机的缓存凭据。跳板服务器必须允许向下一跳转发 TCP 连接。任何跳板失败时都不会回退为直连。
+重连会沿同一路径重新登录；断开只结束本会话对该主机的使用，共享登录会保留给其他会话直到空闲超时，`/remote forget` 则会结束它。跳板服务器必须允许向下一跳转发 TCP 连接，OpenSSH 在跳板失败时不会回退为直连。
 
 ## 当前限制
 
-连接仍使用 Node.js `ssh2` 库，不依赖本地 OpenSSH 可执行程序。命令参数支持 `-p`、`-l`、`-i`、`-J` 和 `-o ProxyJump=...`，包括逗号分隔的多跳路径。
+连接使用系统 OpenSSH 客户端：每台主机一个共享的 ControlMaster 登录（位于 `$XDG_RUNTIME_DIR/ssh-remote`，否则 `/tmp/ssh-remote-<uid>`，权限 0700），每条命令、SFTP 会话和端口转发都是该登录上的一个短命 `ssh` 进程（约 50 ms，无需再次认证）。命令参数支持 `-p`、`-l`、`-i`、`-J` 和 `-o ProxyJump=...`，包括逗号分隔的多跳路径。
 
-读取 `~/.ssh/config` 中的 `Host` 通配／排除规则、`HostName`、`User`、`Port`、`IdentityFile`（可多条）、`IdentityAgent`、`IdentitiesOnly` 和 `ProxyJump`。命令行参数优先，每个跳板机独立解析。例如：
+`~/.ssh/config` 由 OpenSSH 自己读取（`ssh -G` 解析主机、用户、端口和跳板链），因此 `Match`、`Include`、`ProxyCommand`、`IdentityFile`、`IdentityAgent`、`IdentitiesOnly` 等与终端里完全一致。命令行参数优先。例如：
 
 ```sshconfig
 Host gateway
@@ -377,13 +382,12 @@ Host work
     IdentityFile ~/.ssh/work_key
 ```
 
-使用 `/remote ssh work` 即可连接。未配置 `IdentityFile` 时，每一跳都会尝试上述默认私钥；因此普通 `ssh -J ...` 路径在两端均接受默认密钥时，也无需 SSH Agent。
+使用 `/remote ssh work` 即可连接。未配置 `IdentityFile` 时，OpenSSH 会像在终端里运行 `ssh -J ...` 一样尝试默认私钥和 agent。
 
-这只是明确支持的配置子集，不是完整 OpenSSH 兼容层：不读取系统 SSH 配置；拒绝 `Match` 段及对当前主机生效的 `Include`、`ProxyCommand` 或主机名规范化配置，其他配置项未实现。`IdentitiesOnly yes` 会完全禁用 Agent 认证，`IdentityAgent none` 同样禁用它。配置中的相对密钥路径以用户主目录为基准，支持 `~/` 和 `%d/%h/%n/%p/%r/%u/%%` token。
 
 ## Claude Code 插件
 
-`claude-code/` 目录是一个 Claude Code 插件：一个 MCP 服务器（`ssh`）加一个 `ssh-remote` 命令行工具。它与 pi 扩展共用项目目录（`ssh-remote-config.json`）、项目记忆和已知主机，两边保存的项目互相可见。
+`claude-code/` 目录是一个 Claude Code 插件：一个 MCP 服务器（`ssh`）加一个 `ssh-remote` 命令行工具。它与 pi 扩展共用项目目录（`ssh-remote-config.json`）、项目记忆，两边保存的项目互相可见。连接使用同一套 OpenSSH 传输，见“连接是怎么工作的”。
 
 安装：
 
@@ -400,13 +404,13 @@ claude plugin install ssh-remote@pi-ssh-remote
 
 启动诊断：插件数据目录可用时，服务器会在其中的 `startup.log`（`~/.claude/plugins/data/ssh-remote-pi-ssh-remote/startup.log`）追加 `start`、`listen`、`ready`、`deferred` 行，包含时间、pid、父进程 pid、Claude Code 会话 id、版本、自进程启动起的 `uptime_ms` 以及各步骤耗时（毫秒）。启动慢会表现为 `start` 行的 `uptime_ms` 很大；握手一直没完成则没有 `ready` 行。文件超过 400 行时只保留最后 200 行。
 
-工具（除 `remote` 外都必须带 `project`，且该项目必须已在本会话连接，或属于上文所述会自动重连的项目）：`remote`（列出、连接、断开、状态、切换目录、记忆、复制、端口转发、忘记凭据、增删改项目）、`read`、`edit`、`write`、`bash`、`grep`、`glob`。读文件内容请用 `read`（保留开头，可用 `offset` 翻页），不要用 `bash` 的输出。`bash` 的 `timeout` 单位为毫秒（默认 120000，最大 3600000，即 1 小时，更大的值会被截为最大值）；可选的 `stdin_file` 把本机文件（最大 50 MB）流式送入命令的标准输入，例如 `psql -f -` 的 SQL，无需内联到命令里；不带它时标准输入立即结束（EOF），读标准输入的命令不会卡住。
+工具（除 `remote` 外都必须带 `project`，且该项目必须已在本会话连接，或属于上文所述会自动重连的项目）：`remote`（列出、连接、断开、状态、切换目录、记忆、复制、端口转发、结束共享登录、添加（保存并连接）、编辑、删除项目）、`read`、`edit`、`write`、`bash`、`grep`、`glob`。读文件内容请用 `read`（保留开头，可用 `offset` 翻页），不要用 `bash` 的输出。`bash` 的 `timeout` 单位为毫秒（默认 120000，最大 3600000，即 1 小时，更大的值会被截为最大值）；可选的 `stdin_file` 把本机文件（最大 50 MB）流式送入命令的标准输入，例如 `psql -f -` 的 SQL，无需内联到命令里；不带它时标准输入立即结束（EOF），读标准输入的命令不会卡住。
 
 守卫（guard）由服务器强制执行，并通过 Claude Code 的审批对话框询问：`readonly` 拒绝 `write`/`edit`，对不能证明只读的 `bash` 先询问；`confirm` 对每次 `write`、`edit`、`bash` 都询问。拒绝或无法回答都视为拒绝，因此无头的 `-p` 运行会拒绝受守卫的调用。内嵌 Claude Code 的宿主（例如 Paseo）会自动取消这些对话框，所以受守卫的调用在那里会被拒绝；错误信息会说明对话框被取消，而不是用户拒绝。这类宿主请使用较宽松的 guard（`ssh-remote edit NAME guard=`）。
 
-认证：支持 ssh-agent 和未加密的密钥。新的或变化的主机密钥会通过对话框确认。无法询问口令或密码，请先把加密密钥加载进 ssh-agent。
+连接方式见“连接是怎么工作的”。在插件中，提示会弹出桌面对话框（选项 `desktop_prompts`）；没有桌面时，错误信息会让模型请你在终端运行 `ssh-remote login 名称`。主机密钥变化时总是被拒绝，不会发送任何内容。
 
-命令行：插件的 `bin/` 在 Claude Code 的 Bash 工具 PATH 中，可在会话里输入 `!ssh-remote list|add|edit|remove|memory|status`。在会话内它使用与该会话服务器相同的状态目录；用 `edit` 修改 guard 会立即对运行中的会话生效。可选的状态栏：把 `statusLine` 命令设为 `~/.claude/plugins/data/ssh-remote-pi-ssh-remote/statusline.sh`，显示形如 `ssh: prod● staging○`。
+命令行：插件的 `bin/` 在 Claude Code 的 Bash 工具 PATH 中，可在会话里输入 `!ssh-remote list|add|edit|remove|memory|login|logout|status`。在会话内它使用与该会话服务器相同的状态目录；用 `edit` 修改 guard 会立即对运行中的会话生效。可选的状态栏：把 `statusLine` 命令设为 `~/.claude/plugins/data/ssh-remote-pi-ssh-remote/statusline.sh`，显示形如 `ssh: prod● staging○`。
 
 与 pi 扩展的区别：没有 focus，每次调用都要指明项目；没有每轮输出预算；Claude Code 自带的工具仍然只作用于本机。
 

@@ -4,6 +4,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${MOCK_ROOT:-/tmp/pi-ssh-mock}"
+export SSH_REMOTE_SSH_CONFIG="${SSH_REMOTE_SSH_CONFIG:-$ROOT/home/.ssh/config}"  # (reads files only; no ssh is started here)
 head_of() { git -C "$1" rev-parse --short HEAD; }
 origin="$(head_of "$ROOT/flow/origin.git")"
 local_head="$(head_of "$ROOT/local/project")"

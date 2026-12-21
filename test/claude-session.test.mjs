@@ -1,8 +1,9 @@
 // The Claude Code session runtime used directly (claude-code/src/session.ts) against the local mock sshds: the paths a
 // socket test cannot reach, such as a dropped connection whose reconnect failed. Needs: test/harness/mock-env.sh up
 import test, { after } from "node:test";
+import { exitMasters, SSH_CONFIG } from "./ssh-helpers.mjs";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,16 +18,15 @@ const up = await probe(2231);
 const t = (name, fn) => test(name, { skip: up ? false : "mock sshds are not up (test/harness/mock-env.sh up)" }, fn);
 
 const root = mkdtempSync(join(tmpdir(), "claude-session-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+after(() => { exitMasters(join(root, "xdg")); rmSync(root, { recursive: true, force: true }); });
 let session;
 const prodApp = join(MOCK, "hosts", "prod", "app");
 if (up) {
   // Paths are fixed when the modules load: set the environment first.
   const state = join(root, "state");
   mkdirSync(state, { recursive: true });
-  copyFileSync(join(MOCK, "agent", "ssh-remote-known-hosts.json"), join(state, "ssh-remote-known-hosts.json"));
   writeFileSync(join(state, "ssh-remote-config.json"), JSON.stringify({ version: 2, projects: { prod: { ssh: "ssh mock-prod", cwd: prodApp } } }));
-  Object.assign(process.env, { HOME: join(MOCK, "home"), SSH_REMOTE_STATE_DIR: state, XDG_RUNTIME_DIR: join(root, "xdg"), CLAUDE_PROJECT_DIR: root });
+  Object.assign(process.env, { HOME: join(MOCK, "home"), SSH_REMOTE_STATE_DIR: state, XDG_RUNTIME_DIR: join(root, "xdg"), CLAUDE_PROJECT_DIR: root, SSH_REMOTE_SSH_CONFIG: SSH_CONFIG, SSH_REMOTE_LOGIN_IDLE: "90s" });
   const { createSession } = await import("../claude-code/src/session.ts");
   session = createSession({ elicit: async () => "accept" });
   after(() => session.shutdown());

@@ -1,12 +1,15 @@
 // Bundles the Claude Code MCP server (claude-code/src/server.ts) and CLI (cli.ts) into the deterministic files the plugin
-// ships: claude-code/dist/{server,cli}.mjs. Run via `npm run build:claude`; `outdir` lets the test rebuild into a temp dir.
+// ships: claude-code/dist/{server,cli,askpass-helper}.mjs. Run via `npm run build:claude`; `outdir` lets the test rebuild into a temp dir.
 import { build } from "esbuild";
+import { copyFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 export const BUNDLES = ["server", "cli"];
+/** Files copied next to the bundles: the askpass helper OpenSSH runs (resolved relative to the bundle by src/ssh/openssh.ts). */
+export const ASSETS = ["askpass-helper.mjs"];
 
 export async function buildClaude(outdir = join(root, "claude-code", "dist")) {
   await build({
@@ -35,6 +38,8 @@ export async function buildClaude(outdir = join(root, "claude-code", "dist")) {
       ].join("\n"),
     },
   });
+  mkdirSync(outdir, { recursive: true });
+  for (const asset of ASSETS) copyFileSync(join(root, "src", "ssh", asset), join(outdir, asset));
   return outdir;
 }
 

@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { usedProjects } from "../claude-code/src/transcript.ts";
-import { alreadyConnectedLine, chdirLine, connectedLine, cwdOfLine, describeProject, reconnectedLine } from "../claude-code/src/text.ts";
+import { alreadyConnectedLine, chdirLine, connectedLine, cwdOfLine, describeProject, reconnectedLine, savedAndConnectedLine } from "../claude-code/src/text.ts";
 
 const SAVED = { prod: "ssh mock-prod", staging: "ssh -p 2222 me@staging.example", gone: undefined };
 const saved = (name) => SAVED[name];
@@ -141,7 +141,7 @@ test("tool names: other servers and tools do not count; a user-level server name
 
 test("line builders and the parser agree", () => {
   const d = describeProject("prod", "ssh mock-prod", "/a b/c (d)");
-  for (const line of [connectedLine(d), alreadyConnectedLine(d), reconnectedLine(d)]) assert.equal(cwdOfLine(line, "prod", "ssh mock-prod"), "/a b/c (d)", line);
+  for (const line of [connectedLine(d), savedAndConnectedLine(d), alreadyConnectedLine(d), reconnectedLine(d)]) assert.equal(cwdOfLine(line, "prod", "ssh mock-prod"), "/a b/c (d)", line);
   assert.equal(cwdOfLine(chdirLine("prod", "/x"), "prod", "ssh mock-prod"), "/x");
   assert.equal(cwdOfLine(connectedLine(d), "staging", "ssh mock-prod"), undefined);
   assert.equal(cwdOfLine("random output", "prod", "ssh mock-prod"), undefined);

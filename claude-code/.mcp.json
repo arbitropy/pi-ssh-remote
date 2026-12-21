@@ -7,7 +7,9 @@
       ],
       "env": {
         "SSH_REMOTE_STATE_DIR": "${user_config.state_dir}",
-        "SSH_REMOTE_PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}"
+        "SSH_REMOTE_PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}",
+        "SSH_REMOTE_LOGIN_IDLE": "${user_config.login_idle}",
+        "SSH_REMOTE_DESKTOP_PROMPTS": "${user_config.desktop_prompts}"
       }
     }
   }

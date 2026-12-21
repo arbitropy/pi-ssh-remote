@@ -2,15 +2,17 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
-import { tmpdir } from "node:os";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { chdirLine, connectedLine, describeProject } from "../claude-code/src/text.ts";
+import { exitMasters, KNOWN_HOSTS as MOCK_KNOWN_HOSTS, SSH_CONFIG } from "./ssh-helpers.mjs";
+import { startPasswordSshd } from "./harness/password-sshd.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const BUNDLE = join(root, "claude-code", "dist", "server.mjs");
@@ -35,10 +37,10 @@ const scratch = join(scratchBase, `tmp-${Math.random().toString(36).slice(2, 10)
 const prodApp = join(MOCK, "hosts", "prod", "app");
 const stagingApp = join(MOCK, "hosts", "staging", "app");
 if (up) mkdirSync(scratch, { recursive: true });
-after(() => { rmSync(scratch, { recursive: true, force: true }); for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
+after(() => { rmSync(scratch, { recursive: true, force: true }); for (const dir of temps) { exitMasters(dir); rmSync(dir, { recursive: true, force: true }); } });
 
 /** Starts a server on a fresh state dir. `answer` is what the next dialogs get; `elicitation: false` declares no capability. */
-async function start({ elicitation = true, knownHosts = true, dropKnownHost, env: extraEnv = {} } = {}) {
+async function start({ elicitation = true, knownHosts = true, dropKnownHost, desktop = false, passwordHost, env: extraEnv = {} } = {}) {
   const state = tmp("claude-state-");
   const xdg = tmp("claude-xdg-");
   const local = tmp("claude-local-");
@@ -46,25 +48,47 @@ async function start({ elicitation = true, knownHosts = true, dropKnownHost, env
   writeFileSync(join(local, "README"), "x\n");
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "add", "."], { cwd: local });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"], { cwd: local });
-  if (knownHosts) {
-    const hosts = JSON.parse(readFileSync(join(MOCK, "agent", "ssh-remote-known-hosts.json"), "utf8"));
-    if (dropKnownHost) delete hosts[dropKnownHost];
-    writeFileSync(join(state, "ssh-remote-known-hosts.json"), JSON.stringify(hosts));
+  // This server's own known_hosts (the harness's lines, minus the host to drop) and a copy of the harness ssh config that uses it.
+  const knownHostsFile = join(state, "known_hosts");
+  const lines = knownHosts ? readFileSync(MOCK_KNOWN_HOSTS, "utf8").split("\n").filter((line) => line && !(dropKnownHost && line.startsWith(`[${dropKnownHost.replace(/:(\d+)$/, "]:$1")} `))) : [];
+  writeFileSync(knownHostsFile, lines.length ? `${lines.join("\n")}\n` : "");
+  const sshConfig = join(state, "ssh_config");
+  writeFileSync(sshConfig, readFileSync(SSH_CONFIG, "utf8").replaceAll(MOCK_KNOWN_HOSTS, knownHostsFile));
+  if (passwordHost) { // the password-only test server, as alias `pw-box`
+    writeFileSync(knownHostsFile, `${readFileSync(knownHostsFile, "utf8")}${passwordHost.hostKeyLine}\n`);
+    writeFileSync(sshConfig, `${readFileSync(sshConfig, "utf8")}\nHost pw-box\n  HostName 127.0.0.1\n  Port ${passwordHost.port}\n  User tester\n  PreferredAuthentications password\n  PubkeyAuthentication no\n  NumberOfPasswordPrompts 1\n  IdentityAgent none\n  UserKnownHostsFile ${knownHostsFile}\n  GlobalKnownHostsFile /dev/null\n`);
   }
-  const env = { HOME: join(MOCK, "home"), SSH_REMOTE_STATE_DIR: state, CLAUDE_PROJECT_DIR: local, XDG_RUNTIME_DIR: xdg, PATH: process.env.PATH, ...extraEnv };
+  // The dialog stand-in: its answer is the file `dialogAnswer` ("accept" prints yes / the secret, "decline" exits 1); every call is logged.
+  const dialog = join(state, "dialog.sh");
+  const dialogLog = join(state, "dialog.log");
+  writeFileSync(dialog, `#!/bin/sh\necho "$1" >> '${dialogLog}'\nanswer=$(cat '${join(state, "dialog-answer")}' 2>/dev/null || echo decline)\n[ "$answer" = decline ] && exit 1\n[ "$1" = hostkey ] && echo yes || echo "$answer"\n`, { mode: 0o755 });
+  writeFileSync(join(state, "dialog-answer"), "decline");
+  const env = {
+    HOME: join(MOCK, "home"), SSH_REMOTE_STATE_DIR: state, CLAUDE_PROJECT_DIR: local, XDG_RUNTIME_DIR: xdg, PATH: process.env.PATH,
+    SSH_REMOTE_SSH_CONFIG: sshConfig, SSH_REMOTE_LOGIN_IDLE: "90s", ...extraEnv,
+  };
+  if (desktop) Object.assign(env, { DISPLAY: ":99", SSH_REMOTE_DIALOG: dialog });
   const transport = new StdioClientTransport({ command: process.execPath, args: [BUNDLE], env, stderr: "pipe" });
   const client = new Client({ name: "test", version: "1" }, { capabilities: elicitation ? { elicitation: {} } : {} });
   const dialogs = [];
-  const ctl = { answer: "accept", dialogs, state, xdg, local, client, transport };
+  const ctl = { answer: "accept", dialogs, state, xdg, local, client, transport, knownHostsFile, dialogLog, setDialog: (answer) => writeFileSync(join(state, "dialog-answer"), answer) };
   if (elicitation) client.setRequestHandler(ElicitRequestSchema, async (request) => { dialogs.push(request.params.message); return ctl.answer === "hang" ? new Promise(() => {}) : { action: ctl.answer }; });
   await client.connect(transport);
   ctl.pid = transport.pid;
   ctl.call = async (name, args = {}, options) => {
     const result = await client.callTool({ name, arguments: args }, undefined, options);
     // The mock sshds run as the developer, whose login shell may complain on stderr; that is not what is under test.
-    // Whole lines are dropped: stderr may arrive before or after stdout.
-    const text = result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n").split("\n").filter((line) => !/\.bashrc: line \d+: /.test(line)).join("\n");
+    // The complaint is cut out wherever it landed: stderr may arrive before or after stdout, even inside a line without newline.
+    const text = result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n").split("\n")
+      .flatMap((line) => { const noise = /(\/\S*)?\.bashrc: line \d+: .*$/.exec(line); return !noise ? [line] : noise.index > 0 ? [line.slice(0, noise.index)] : []; }).join("\n");
     return { ...result, text };
+  };
+  /** Saves projects straight into the catalog (no login, no directory check), for tests of what happens after saving. */
+  ctl.seed = ({ name, ...fields }) => {
+    const file = join(state, "ssh-remote-config.json");
+    const config = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { version: 2, projects: {} };
+    config.projects[name] = { ...fields, ssh: /^ssh\s/.test(fields.ssh) ? fields.ssh : `ssh ${fields.ssh}` };
+    writeFileSync(file, JSON.stringify(config));
   };
   ctl.stateFile = join(xdg, `ssh-remote-claude-${uid}`, `${process.pid}.json`);
   return ctl;
@@ -84,18 +108,26 @@ t("1. tools/list: seven tools, alwaysLoad on four, project required, instruction
   assert.deepEqual(tools.find((tool) => tool.name === "remote").inputSchema.required, ["action"]);
   assert.match(main.client.getInstructions(), /Tools for saved remote SSH projects.*0 saved project\(s\)\./s);
   assert.match(main.client.getInstructions(), /^- Stay connected for the whole session \(connections are pooled and cheap\); disconnect only when the user asks\.$/m);
+  const instructions = main.client.getInstructions();
+  assert.ok(instructions.length < 4096, `server instructions are ${instructions.length} characters`);
+  assert.match(instructions, /^- Logins use the user's OpenSSH \(~\/\.ssh\/config, known_hosts, keys, agent\); when one needs the user, the error says exactly what to ask them to do\.$/m);
+  const remote = tools.find((tool) => tool.name === "remote").description;
+  assert.match(remote, /disconnect \(only this conversation\)/);
+  assert.match(remote, /forget \(ends the shared SSH login for the project's host; every session using it must log in again\)/);
+  assert.match(remote, /add \(saves and connects: checks the login and the directory\)\/edit\/remove saved projects/);
+  assert.doesNotMatch(JSON.stringify([instructions, tools]), /trust store|cached credentials|known-hosts/);
   const bash = tools.find((tool) => tool.name === "bash");
   assert.match(bash.description, /timeout in ms \(default 120000, max 3600000\)\. For file contents use read, which keeps the beginning and pages with offset\.$/);
   assert.equal(bash.inputSchema.properties.stdin_file.description, "Local file streamed to the command's stdin, e.g. SQL for psql -f -");
   assert.deepEqual(bash.inputSchema.required, ["project", "command"]);
 });
 
-t("2. remote add and list", async () => {
+t("2. saved projects are listed", async () => {
   for (const args of [
     { name: "bench", ssh: "mock-bench", cwd: scratch },
     { name: "prod", ssh: "mock-prod", cwd: prodApp, guard: "readonly" },
     { name: "staging", ssh: "mock-staging", cwd: stagingApp, guard: "confirm", note: "the staging box" },
-  ]) assert.match((await main.call("remote", { action: "add", ...args })).text, /^Saved remote project/);
+  ]) main.seed(args);
   const list = (await main.call("remote", { action: "list" })).text;
   assert.match(list, /^bench \| ssh mock-bench \| .*tmp-\w+ \| saved$/m);
   assert.match(list, /^prod \| ssh mock-prod \| .* \| saved\n  guard: readonly$/m);
@@ -289,7 +321,7 @@ t("9. guards", async () => {
 
   const quiet = await start({ elicitation: false });
   try {
-    await quiet.call("remote", { action: "add", name: "staging", ssh: "mock-staging", cwd: stagingApp, guard: "confirm" });
+    quiet.seed({ name: "staging", ssh: "mock-staging", cwd: stagingApp, guard: "confirm" });
     await quiet.call("remote", { action: "connect", name: "staging" });
     const none = await quiet.call("bash", { project: "staging", command: "echo hi" });
     assert.equal(none.isError, true);
@@ -297,37 +329,44 @@ t("9. guards", async () => {
   } finally { await quiet.client.close(); }
 });
 
-t("10. host-key trust through a dialog", async () => {
-  const c = await start({ dropKnownHost: "127.0.0.1:2232" });
+t("10. host-key trust through a desktop dialog", async () => {
+  const c = await start({ dropKnownHost: "127.0.0.1:2232", desktop: true });
   try {
-    await c.call("remote", { action: "add", name: "staging", ssh: "mock-staging", cwd: stagingApp });
-    const file = join(c.state, "ssh-remote-known-hosts.json");
-    assert.equal("127.0.0.1:2232" in JSON.parse(readFileSync(file, "utf8")), false);
-    c.answer = "decline";
+    c.seed({ name: "staging", ssh: "mock-staging", cwd: stagingApp });
+    assert.doesNotMatch(readFileSync(c.knownHostsFile, "utf8"), /2232/);
+    c.setDialog("decline");
     const declined = await c.call("remote", { action: "connect", name: "staging" });
     assert.equal(declined.isError, true);
-    assert.match(declined.text, /was not trusted/);
-    assert.match(c.dialogs[0], /^Trust SSH host\n.*\nHost key: SHA256:\S+\nTrust and save this key\?$/s);
-    assert.equal("127.0.0.1:2232" in JSON.parse(readFileSync(file, "utf8")), false);
-    c.answer = "accept";
+    assert.match(declined.text, /^The host key for staging was not accepted \(the dialog was declined, closed or timed out\)\. Tell the user; do not work around this/);
+    assert.match(declined.text, /\nSSH command: ssh mock-staging$/);
+    assert.match(readFileSync(c.dialogLog, "utf8"), /^hostkey$/m);
+    assert.doesNotMatch(readFileSync(c.knownHostsFile, "utf8"), /2232/);
+    c.setDialog("accept");
     assert.match((await c.call("remote", { action: "connect", name: "staging" })).text, /^Connected staging/);
-    assert.equal(JSON.parse(readFileSync(file, "utf8"))["127.0.0.1:2232"], JSON.parse(readFileSync(join(MOCK, "agent", "ssh-remote-known-hosts.json"), "utf8"))["127.0.0.1:2232"]);
+    assert.match(readFileSync(c.knownHostsFile, "utf8"), /^\[127\.0\.0\.1\]:2232 ssh-ed25519 /m);
+    assert.deepEqual(c.dialogs, [], "MCP elicitation is no longer used for host keys");
   } finally { await c.client.close(); }
 });
 
-t("11. an encrypted key without an agent fails with guidance", async () => {
+t("11. an encrypted key: no desktop fails with guidance, a desktop dialog unlocks it", async () => {
   const c = await start(); // the pool shares one connection per host, so this needs a server that has none yet
   try {
-    await c.call("remote", { action: "add", name: "enc", ssh: "mock-prod-enc", cwd: prodApp });
+    c.seed({ name: "enc", ssh: "mock-prod-enc", cwd: prodApp });
     const started = Date.now();
     const r = await c.call("remote", { action: "connect", name: "enc" });
     assert.equal(r.isError, true);
-    assert.match(r.text, /ssh-agent/);
-    assert.match(r.text, /Claude Code can't ask for secrets/);
+    assert.match(r.text, /^ssh needs the passphrase for \S*client_enc and there is no desktop here to ask you\. Run `ssh-add \S*client_enc` \(or `ssh-remote login enc`\) in a terminal, then try again\. Tell the user; do not work around this with ssh\/scp in Bash or by editing ssh-remote or ~\/\.ssh files\./);
     assert.ok(Date.now() - started < 10_000);
     assert.deepEqual(c.dialogs, []);
     assert.match((await c.call("remote", { action: "remove", name: "enc" })).text, /^Removed remote project enc/);
   } finally { await c.client.close(); }
+  const d = await start({ desktop: true });
+  try {
+    d.seed({ name: "enc", ssh: "mock-prod-enc", cwd: prodApp });
+    d.setDialog("testpass");
+    assert.match((await d.call("remote", { action: "connect", name: "enc" })).text, /^Connected enc/);
+    assert.match(readFileSync(d.dialogLog, "utf8"), /^passphrase$/m);
+  } finally { await d.client.close(); }
 });
 
 t("12. status, copy, disconnect", async () => {
@@ -361,7 +400,7 @@ t("12. status, copy, disconnect", async () => {
   assert.equal(after.isError, true);
   assert.match(after.text, /^Remote project "bench" is not connected in this session; connect it first/);
   assert.match((await main.call("remote", { action: "status" })).text, /^- bench \(.*\): disconnected$/m);
-  assert.match((await main.call("remote", { action: "forget", name: "bench" })).text, /cleared its cached credentials/);
+  assert.match((await main.call("remote", { action: "forget", name: "bench" })).text, /^Disconnected bench and ended its shared login\.$/);
 });
 
 t("13. closing the client stops the server and removes its state file", async () => {
@@ -374,7 +413,7 @@ t("13. closing the client stops the server and removes its state file", async ()
 t("14. SIGUSR1 resets the server to its startup state (the /clear hook)", async () => {
   const fresh = await start();
   try {
-    await fresh.call("remote", { action: "add", name: "bench", ssh: "mock-bench", cwd: scratch });
+    fresh.seed({ name: "bench", ssh: "mock-bench", cwd: scratch });
     assert.match((await fresh.call("remote", { action: "connect", name: "bench" })).text, /^Connected bench /);
     assert.equal(JSON.parse(readFileSync(fresh.stateFile, "utf8")).projects.length, 1);
     const serverPid = JSON.parse(readFileSync(fresh.stateFile, "utf8")).serverPid;
@@ -397,7 +436,7 @@ t("14. SIGUSR1 resets the server to its startup state (the /clear hook)", async 
 t("15. connecting again sends unchanged instructions and memory only once", async () => {
   const c = await start();
   try {
-    await c.call("remote", { action: "add", name: "prod", ssh: "mock-prod", cwd: prodApp, guard: "readonly" });
+    c.seed({ name: "prod", ssh: "mock-prod", cwd: prodApp, guard: "readonly" });
     const first = await c.call("remote", { action: "connect", name: "prod" });
     assert.match(first.text, /PROD-MARKER-7731/);
     assert.doesNotMatch(first.text, /unchanged since/);
@@ -430,8 +469,8 @@ t("15. connecting again sends unchanged instructions and memory only once", asyn
 t("16. SIGUSR2 (compaction) re-delivers the context with the next result of a connected project, once", async () => {
   const c = await start();
   try {
-    await c.call("remote", { action: "add", name: "prod", ssh: "mock-prod", cwd: prodApp, guard: "readonly" });
-    await c.call("remote", { action: "add", name: "bench", ssh: "mock-bench", cwd: scratch });
+    c.seed({ name: "prod", ssh: "mock-prod", cwd: prodApp, guard: "readonly" });
+    c.seed({ name: "bench", ssh: "mock-bench", cwd: scratch });
     await c.call("remote", { action: "connect", name: "prod" });
     await c.call("remote", { action: "connect", name: "bench" });
     const serverPid = JSON.parse(readFileSync(c.stateFile, "utf8")).serverPid;
@@ -469,7 +508,7 @@ t("16. SIGUSR2 (compaction) re-delivers the context with the next result of a co
 t("17. bash timeout above the maximum is clamped, not rejected", async () => {
   const c = await start();
   try {
-    await c.call("remote", { action: "add", name: "bench", ssh: "mock-bench", cwd: scratch });
+    c.seed({ name: "bench", ssh: "mock-bench", cwd: scratch });
     await c.call("remote", { action: "connect", name: "bench" });
     const ok = await c.call("bash", { project: "bench", command: "echo ok", timeout: 4_000_000 });
     assert.equal(ok.isError, undefined);
@@ -489,8 +528,8 @@ t("17. bash timeout above the maximum is clamped, not rejected", async () => {
 t("18. bash stdin_file and EOF on stdin", async () => {
   const c = await start();
   try {
-    await c.call("remote", { action: "add", name: "bench", ssh: "mock-bench", cwd: scratch });
-    await c.call("remote", { action: "add", name: "staging", ssh: "mock-staging", cwd: stagingApp, guard: "confirm" });
+    c.seed({ name: "bench", ssh: "mock-bench", cwd: scratch });
+    c.seed({ name: "staging", ssh: "mock-staging", cwd: stagingApp, guard: "confirm" });
     await c.call("remote", { action: "connect", name: "bench" });
     await c.call("remote", { action: "connect", name: "staging" });
     const file = join(c.local, "three.sql");
@@ -550,7 +589,7 @@ t("18. bash stdin_file and EOF on stdin", async () => {
 t("19. guard dialog outcomes are reported as they happened", async () => {
   const c = await start({ env: { SSH_REMOTE_ELICITATION_TIMEOUT_MS: "1500" } });
   try {
-    await c.call("remote", { action: "add", name: "staging", ssh: "mock-staging", cwd: stagingApp, guard: "confirm" });
+    c.seed({ name: "staging", ssh: "mock-staging", cwd: stagingApp, guard: "confirm" });
     await c.call("remote", { action: "connect", name: "staging" });
     const run = (command) => c.call("bash", { project: "staging", command });
     c.answer = "decline";
@@ -572,19 +611,114 @@ t("19. guard dialog outcomes are reported as they happened", async () => {
   } finally { await c.client.close(); }
 });
 
-t("20. a cancelled or unavailable host-key dialog says so", async () => {
+t("19b. a remote command that exits 255 with an ssh-looking message runs once and keeps its exit code", async () => {
+  const c = await start();
+  try {
+    c.seed({ name: "bench", ssh: "mock-bench", cwd: scratch });
+    await c.call("remote", { action: "connect", name: "bench" });
+    const counter = bench("counter-255");
+    const r = await c.call("bash", { project: "bench", command: `echo "Permission denied (publickey)." >&2; echo run >> ${counter}; exit 255` });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /Permission denied \(publickey\)\./);
+    assert.match(r.text, /Exit code 255$/);
+    assert.equal(readFileSync(counter, "utf8"), "run\n", "the command ran exactly once");
+    assert.doesNotMatch(r.text, /reconnected/i);
+  } finally { await c.client.close(); }
+});
+
+t("20. an unknown host without a desktop says so and names the login command", async () => {
   for (const options of [{ dropKnownHost: "127.0.0.1:2232" }, { dropKnownHost: "127.0.0.1:2232", elicitation: false }]) {
     const c = await start(options);
     try {
-      await c.call("remote", { action: "add", name: "staging", ssh: "mock-staging", cwd: stagingApp });
-      c.answer = "cancel";
+      c.seed({ name: "staging", ssh: "mock-staging", cwd: stagingApp });
       const r = await c.call("remote", { action: "connect", name: "staging" });
       assert.equal(r.isError, true);
-      assert.match(r.text, /Could not confirm the host key for .*: the dialog was cancelled or cannot be shown here\. Connect once from an interactive Claude Code session \(or pi\) to trust it\./);
-      assert.doesNotMatch(r.text, /was not trusted/);
-      assert.equal("127.0.0.1:2232" in JSON.parse(readFileSync(join(c.state, "ssh-remote-known-hosts.json"), "utf8")), false);
+      assert.match(r.text, /^staging's host key is not in your known_hosts and there is no desktop here to ask you\. Run `ssh-remote login staging` in a terminal \(it shows the key to accept\), then try again\. Tell the user; do not work around this/);
+      assert.doesNotMatch(readFileSync(c.knownHostsFile, "utf8"), /2232/);
     } finally { await c.client.close(); }
   }
+});
+
+// ---- add and edit check the login and the directory ---------------------------------------------------------------
+
+const closedPort = () => new Promise((resolve) => { const server = createServer().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); }); });
+const savedProjects = (c) => { const file = join(c.state, "ssh-remote-config.json"); return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).projects : {}; };
+
+t("27. add saves and connects: the connect report, and a missing directory is not saved", async () => {
+  const c = await start();
+  try {
+    const added = await c.call("remote", { action: "add", name: "bench", ssh: "mock-bench", cwd: scratch, note: "a box" });
+    assert.equal(added.isError, undefined);
+    assert.match(added.text, new RegExp(`^Saved and connected bench \\(ssh mock-bench, ${scratch}\\)\\n`));
+    assert.match(added.text, /Note: a box/);
+    assert.match(added.text, /Memory file: \S+bench\.json/);
+    assert.equal(savedProjects(c).bench.cwd, scratch);
+    assert.match((await c.call("remote", { action: "connect", name: "bench" })).text, /^bench is already connected/);
+    assert.equal((await c.call("bash", { project: "bench", command: "echo works" })).text, "works");
+
+    assert.equal((await c.call("remote", { action: "add", name: "home", ssh: "mock-bench", cwd: "~" })).isError, undefined, "~ always exists");
+  } finally { await c.client.close(); }
+});
+
+t("27b. a missing directory is not saved; the host's home and a directory of that name in it are named", async () => {
+  // A password-only test server whose commands run with HOME in a temp directory: nothing is created in a real home.
+  const home = realpathSync(tmp("pw-home-"));
+  const named = `ssh-remote-test-${process.pid}`;
+  mkdirSync(join(home, named));
+  const server = await startPasswordSshd({ home });
+  const c = await start({ desktop: true, passwordHost: server });
+  try {
+    c.setDialog(server.password);
+    const missing = await c.call("remote", { action: "add", name: "gone", ssh: "pw-box", cwd: `/nonexistent-dir/${named}` });
+    assert.equal(missing.isError, true);
+    assert.equal(missing.text, `Directory /nonexistent-dir/${named} does not exist on gone (its home is ${home}). Did you mean ${join(home, named)}? Not saved; ask the user which directory to use.`);
+    const plain = await c.call("remote", { action: "add", name: "gone", ssh: "pw-box", cwd: "/nonexistent-dir/nothing-like-it" });
+    assert.equal(plain.text, `Directory /nonexistent-dir/nothing-like-it does not exist on gone (its home is ${home}). Not saved; ask the user which directory to use.`);
+    assert.equal("gone" in savedProjects(c), false);
+    assert.match(readFileSync(c.dialogLog, "utf8"), /^password$/m, "the login asked for the password once; the shared login served the later checks");
+    assert.equal(readFileSync(c.dialogLog, "utf8").split("\n").filter((l) => l === "password").length, 1);
+    // the directory that exists is accepted, and the project connects there
+    const added = await c.call("remote", { action: "add", name: "here", ssh: "pw-box", cwd: join(home, named) });
+    assert.match(added.text, new RegExp(`^Saved and connected here \\(ssh pw-box, ${join(home, named)}\\)\\n`));
+  } finally { await c.client.close(); exitMasters(c.xdg); await server.close(); }
+});
+
+t("28. add keeps the project when the host is unreachable or the login needs the user", async () => {
+  const c = await start({ dropKnownHost: "127.0.0.1:2232" });
+  try {
+    const port = await closedPort();
+    const down = await c.call("remote", { action: "add", name: "down", ssh: `ssh -p ${port} 127.0.0.1`, cwd: "~" });
+    assert.equal(down.isError, undefined);
+    assert.equal(down.text, `Saved down, but could not reach it now: ssh: connect to host 127.0.0.1 port ${port}: Connection refused. Check that the host is on and reachable.`);
+    assert.equal(savedProjects(c).down.cwd, "~");
+    const login = await c.call("remote", { action: "add", name: "staging", ssh: "mock-staging", cwd: stagingApp });
+    assert.match(login.text, /^Saved staging\. Connecting needs the user: staging's host key is not in your known_hosts and there is no desktop here to ask you\. Run `ssh-remote login staging` in a terminal/);
+    assert.match(login.text, /Tell the user; do not work around this/);
+    assert.ok("staging" in savedProjects(c));
+    assert.match((await c.call("remote", { action: "connect", name: "staging" })).text, /no desktop here/);
+  } finally { await c.client.close(); }
+});
+
+t("29. edit of ssh or directory is verified like add; a missing directory reverts, a down host keeps the edit", async () => {
+  const c = await start();
+  try {
+    c.seed({ name: "bench", ssh: "mock-bench", cwd: scratch });
+    const home = userInfo().homedir;
+    const missing = await c.call("remote", { action: "edit", name: "bench", cwd: "/nonexistent-dir/x" });
+    assert.equal(missing.isError, true);
+    assert.equal(missing.text, `Directory /nonexistent-dir/x does not exist on bench (its home is ${home}). Not saved; ask the user which directory to use.`);
+    assert.equal(savedProjects(c).bench.cwd, scratch, "the previous directory is kept");
+    assert.equal((await c.call("remote", { action: "edit", name: "bench", note: "only a note" })).text, `Updated remote project bench (ssh mock-bench, ${scratch}).`);
+    assert.equal((await c.call("remote", { action: "edit", name: "bench", cwd: "~" })).text, "Updated remote project bench (ssh mock-bench, ~).");
+    const port = await closedPort();
+    const down = await c.call("remote", { action: "edit", name: "bench", ssh: `ssh -p ${port} 127.0.0.1` });
+    assert.equal(down.text, `Updated remote project bench (ssh -p ${port} 127.0.0.1, ~). Could not reach it now: ssh: connect to host 127.0.0.1 port ${port}: Connection refused. Check that the host is on and reachable.`);
+    assert.equal(savedProjects(c).bench.ssh, `ssh -p ${port} 127.0.0.1`);
+    // a project connected in this session still cannot change ssh
+    c.seed({ name: "prod", ssh: "mock-prod", cwd: prodApp });
+    await c.call("remote", { action: "connect", name: "prod" });
+    assert.match((await c.call("remote", { action: "edit", name: "prod", ssh: "mock-staging" })).text, /Project prod is connected; disconnect it before changing ssh/);
+  } finally { await c.client.close(); }
 });
 
 // ---- automatic reconnect of projects used earlier in the conversation ------------------------------------------
@@ -614,8 +748,8 @@ function recordTranscript(ctl, steps, file = join(ctl.local, "transcript.jsonl")
 }
 async function startWithProjects() {
   const c = await start();
-  await c.call("remote", { action: "add", name: "prod", ssh: "mock-prod", cwd: prodApp, guard: "readonly" });
-  await c.call("remote", { action: "add", name: "bench", ssh: "mock-bench", cwd: scratch, note: "bench box" });
+  c.seed({ name: "prod", ssh: "mock-prod", cwd: prodApp, guard: "readonly" });
+  c.seed({ name: "bench", ssh: "mock-bench", cwd: scratch, note: "bench box" });
   return c;
 }
 const notConnected = (name) => `Remote project "${name}" is not connected in this session; connect it first with remote(action="connect", name="${name}").`;

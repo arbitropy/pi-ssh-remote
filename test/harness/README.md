@@ -24,8 +24,13 @@ SSH aliases in the fake HOME (`$MOCK_ROOT/home/.ssh/config`): `mock-prod`, `mock
 `mock-bench` (key `keys/client`), and `mock-prod-enc` (same server as prod, key `keys/client_enc`,
 passphrase `testpass`).
 
-Known hosts: `up` preseeds `agent/ssh-remote-known-hosts.json` (hex SHA-256 of each host key blob, the
-form ssh2 `hostHash: "sha256"` reports). `up --no-known-hosts` removes the file so the trust prompt appears.
+Known hosts: the OpenSSH client config in the fake HOME gives each alias `UserKnownHostsFile $MOCK_ROOT/home/.ssh/known_hosts`
+(`GlobalKnownHostsFile /dev/null`, `IdentityAgent none`); `up` writes the three host keys there. `up --no-known-hosts`
+leaves it empty so the first connection asks the host-key question (answered through SSH_ASKPASS). The legacy
+`agent/ssh-remote-known-hosts.json` is still written; it only feeds the legacy auto-trust now. OpenSSH ignores `$HOME`
+for its config, so every run exports `SSH_REMOTE_SSH_CONFIG=$MOCK_ROOT/home/.ssh/config` (`mock-env.sh env` prints it) and
+uses a temp `XDG_RUNTIME_DIR` for the shared-login sockets; `mock-env.sh logout-all DIR...` ends any left over. The sshds
+run with `PerSourcePenalties no` (when supported) because tests fail logins on purpose.
 No `ssh-remote-config.json` is created; tests add endpoints themselves.
 
 ## Interactive pi in the isolated env
@@ -65,7 +70,7 @@ out the model answers "done". Plugin tools are named `mcp__plugin_ssh-remote_ssh
 
 Flows: `flows/bug-flow.fake.json` (the scripted bug flow for `claude.sh`) and `flows/bug-flow.pi.json` (the same task
 for `rpc-driver.mjs`, with a real model). After the bug flow on the `flow` fixture, with the `prod` (guard readonly)
-and `staging` projects saved in `$MOCK_ROOT/agent` (`claude-code/bin/ssh-remote add ...` with
+and `staging` projects saved in `$MOCK_ROOT/agent` (`claude-code/bin/ssh-remote add ...`, which now also checks the login and the directory, so run it under `eval "$(test/harness/mock-env.sh env)"` and a temp `XDG_RUNTIME_DIR`, then `mock-env.sh logout-all`; with
 `SSH_REMOTE_STATE_DIR=$MOCK_ROOT/agent`), `check-flow.sh` prints the short HEADs of `flow/origin.git`, `local/project`
 and `hosts/staging/flow`, says whether all three match, and compares the prod tree against
 `$MOCK_ROOT/out/prod-before.md5` (written by `mock-env.sh flow`); exit 0 when everything checks out.

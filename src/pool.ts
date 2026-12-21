@@ -1,43 +1,21 @@
 /**
- * SSH connection pool. Connections are keyed by host identity including the jump chain, so projects on the
- * same host share one client. Host-key trust, authentication, and credential caching are delegated to
- * src/ssh; interactive prompts go through the injected `ConnectUi`, so this module has no Pi dependency.
+ * SSH connection pool. Connections are keyed by the shared-login socket of the host (aliases and identical jump chains
+ * share one), so projects on the same host share one client. Logins, host-key trust and credential prompts belong to the
+ * OpenSSH transport (src/ssh/openssh.ts); this module only keeps clients and re-logs in when one is replaced.
  */
 
-import type { Client as SshClient } from "ssh2";
-import { readFileSync } from "node:fs";
-import { atomicWriteFileSync } from "./atomic-write.ts";
 import { execRemote } from "./exec.ts";
 import { quote } from "./shell.ts";
 import { HOME_CWD } from "./catalog.ts";
 import { poolKey, type ParsedSsh } from "./ssh/config.ts";
-import { jumpSocket, probeFingerprint } from "./ssh/connection.ts";
-import type { createSshAuthenticator } from "./ssh/auth.ts";
+import { SshLoginError, type ConnectUi, type LoginRoute, type OpenSsh, type RemoteClient } from "./ssh/openssh.ts";
 
-export interface ConnectUi {
-  confirm(title: string, message: string): Promise<boolean>;
-  secret(label: string, placeholder: string): Promise<string | null>;
-}
+export type { ConnectUi, LoginRoute, RemoteClient };
 
-export interface PoolConn { key: string; parsed: ParsedSsh; client: SshClient }
-
-export function createKnownHosts(file: string) {
-  const load = (): Record<string, string> => {
-    try { return JSON.parse(readFileSync(file, "utf8")); }
-    catch { return {}; }
-  };
-  const save = (key: string, fingerprint: string): void => {
-    const hosts = load();
-    hosts[key] = fingerprint;
-    atomicWriteFileSync(file, JSON.stringify(hosts, null, 2) + "\n");
-  };
-  return { load, save };
-}
-
-const displayFingerprint = (hex: string): string => `SHA256:${Buffer.from(hex, "hex").toString("base64").replace(/=+$/, "")}`;
+export interface PoolConn { key: string; parsed: ParsedSsh; client: RemoteClient }
 
 /** Resolves a project directory to an absolute path, falling back to the home directory when it is unavailable. */
-export async function resolveCwd(client: SshClient, cwd: string): Promise<{ cwd: string; unavailableCwd?: string }> {
+export async function resolveCwd(client: RemoteClient, cwd: string): Promise<{ cwd: string; unavailableCwd?: string }> {
   const cd = (target: string) => target === HOME_CWD ? "cd -- ~" : `cd -- ${quote(target)}`;
   try { return { cwd: (await execRemote(client, `${cd(cwd)} && pwd -P`)).toString().trim() }; }
   catch (error) {
@@ -47,62 +25,20 @@ export async function resolveCwd(client: SshClient, cwd: string): Promise<{ cwd:
 }
 
 export function createPool(deps: {
-  auth: Pick<ReturnType<typeof createSshAuthenticator>, "authenticateHop">;
-  knownHosts: ReturnType<typeof createKnownHosts>;
+  transport: Pick<OpenSsh, "login">;
   /** Called when a pooled client closes without the pool having closed it. */
   onClose: (conn: PoolConn) => void;
 }) {
   const conns = new Map<string, PoolConn>();
   const pending = new Map<string, Promise<PoolConn>>();
 
-  // Connects every hop in turn. Without `ui` only already-trusted hosts and cached credentials work.
-  async function connectRoute(parsed: ParsedSsh, ui?: ConnectUi): Promise<SshClient> {
-    const clients: SshClient[] = [];
-    let connectingHop = parsed;
-    let closed = false;
-    const closeRoute = () => {
-      if (closed) return;
-      closed = true;
-      for (const client of [...clients].reverse()) client.destroy();
-    };
-    try {
-      for (const hop of [...(parsed.jumps ?? []), parsed]) {
-        connectingHop = hop;
-        const parent = clients.at(-1);
-        const socket = () => parent ? jumpSocket(parent, hop) : Promise.resolve(undefined);
-        const key = `${hop.host}:${hop.port}`;
-        let fingerprint = deps.knownHosts.load()[key];
-        if (ui) {
-          const probed = await probeFingerprint(hop, await socket());
-          if (fingerprint !== probed) {
-            const trusted = await ui.confirm(
-              fingerprint ? "SSH host key changed" : "Trust SSH host",
-              fingerprint
-                ? `${hop.label}\nPrevious key: ${displayFingerprint(fingerprint)}\nNew key: ${displayFingerprint(probed)}\nVerify the server identity. Update the saved key and continue?`
-                : `${hop.label}\nHost key: ${displayFingerprint(probed)}\nTrust and save this key?`,
-            );
-            if (!trusted) throw new Error(`The host key for ${hop.label} was not trusted`);
-            deps.knownHosts.save(key, probed);
-          }
-          fingerprint = probed;
-        }
-        if (!fingerprint) throw new Error(`Host ${key} is not trusted yet; its host key must be confirmed once in an interactive session`);
-        const client = await deps.auth.authenticateHop(hop, fingerprint, socket, ui ? (label, placeholder) => ui.secret(label, placeholder) : undefined);
-        if (closed) { client.destroy(); throw new Error("SSH jump connection closed during connection setup"); }
-        clients.push(client);
-        client.once("close", closeRoute);
-      }
-      return clients.at(-1)!;
-    } catch (error) {
-      closeRoute();
-      throw new Error(`SSH hop ${connectingHop.label}: ${(error as Error).message}`);
+  async function open(parsed: ParsedSsh, key: string, route?: LoginRoute, signal?: AbortSignal): Promise<PoolConn> {
+    let client: RemoteClient;
+    try { client = await deps.transport.login(parsed, route, signal); }
+    catch (error) {
+      if (error instanceof SshLoginError) { error.command = parsed.command; throw error; }
+      throw new Error(`${(error as Error).message}\nSSH command: ${parsed.command}`);
     }
-  }
-
-  async function open(parsed: ParsedSsh, key: string, ui?: ConnectUi): Promise<PoolConn> {
-    let client: SshClient;
-    try { client = await connectRoute(parsed, ui); }
-    catch (error) { throw new Error(`${(error as Error).message}\nSSH command: ${parsed.command}`); }
     const conn: PoolConn = { key, parsed, client };
     conns.set(key, conn);
     client.on("close", () => {
@@ -113,30 +49,30 @@ export function createPool(deps: {
     return conn;
   }
 
-  const connecting = (parsed: ParsedSsh, key: string, ui?: ConnectUi): Promise<PoolConn> => {
+  const connecting = (parsed: ParsedSsh, key: string, route?: LoginRoute, signal?: AbortSignal): Promise<PoolConn> => {
     const inflight = pending.get(key);
     if (inflight) return inflight;
-    const next = open(parsed, key, ui).finally(() => pending.delete(key));
+    const next = open(parsed, key, route, signal).finally(() => pending.delete(key));
     pending.set(key, next);
     return next;
   };
 
   return {
     get: (key: string): PoolConn | undefined => conns.get(key),
-    /** Returns the live connection for the host, connecting when there is none. */
-    acquire(parsed: ParsedSsh, ui?: ConnectUi): Promise<PoolConn> {
+    /** Returns the live connection for the host, logging in (through `route`) when there is none. */
+    acquire(parsed: ParsedSsh, route?: LoginRoute, signal?: AbortSignal): Promise<PoolConn> {
       const key = poolKey(parsed);
-      return Promise.resolve(conns.get(key) ?? connecting(parsed, key, ui));
+      return Promise.resolve(conns.get(key) ?? connecting(parsed, key, route, signal));
     },
     /** Replaces a dead connection. A connection that already differs from `stale` is returned as is. */
-    reconnect(parsed: ParsedSsh, stale?: SshClient, ui?: ConnectUi): Promise<PoolConn> {
+    reconnect(parsed: ParsedSsh, stale?: RemoteClient, route?: LoginRoute): Promise<PoolConn> {
       const key = poolKey(parsed);
       const current = conns.get(key);
       if (current && current.client !== stale) return Promise.resolve(current);
       if (current) { conns.delete(key); current.client.end(); }
-      return connecting(parsed, key, ui);
+      return connecting(parsed, key, route);
     },
-    /** Closes a connection on purpose; `onClose` is not called. */
+    /** Closes a connection on purpose; `onClose` is not called. The shared login stays up for other sessions. */
     close(key: string): void {
       const conn = conns.get(key);
       conns.delete(key);

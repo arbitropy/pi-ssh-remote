@@ -9,6 +9,7 @@ export function serverInstructions(savedCount: number): string {
   return `Tools for saved remote SSH projects. Claude Code's built-in tools act only on this machine: use these tools, with project=<name>, for anything on a remote project, and never reach remote paths through local tools.
 - remote(action="list") shows saved projects; remote(action="connect", name=<exact name>) connects one and returns its AGENTS.md and CLAUDE.md instructions and memory: follow them while working there. A project already used in this conversation reconnects by itself when a tool names it (its instructions come back with that result); any other project needs connect first.
 - Stay connected for the whole session (connections are pooled and cheap); disconnect only when the user asks.
+- Logins use the user's OpenSSH (~/.ssh/config, known_hosts, keys, agent); when one needs the user, the error says exactly what to ask them to do.
 - Relative paths resolve against the project's directory (change it with remote action="chdir"); every bash call starts there.
 - Guards: readonly blocks write/edit and asks the user before bash that is not read-only; confirm asks before write/edit/bash. Never retry a blocked or declined call.
 - Add, edit or remove saved projects, or delete memory entries, only when the user asks. ${savedCount} saved project(s).`;
@@ -16,7 +17,7 @@ export function serverInstructions(savedCount: number): string {
 
 export function toolDescriptions(limits: ReturnType<typeof configuredOutputLimits>) {
   return {
-    remote: "Manage remote SSH projects: list; connect/disconnect by exact name; status (connections plus git state of local and connected projects); chdir; memory (the project's memory file); copy one file between local:<path> and <project>:<path>; forward/unforward local ports; forget (disconnect and drop cached credentials); add/edit/remove saved projects (only when the user asks).",
+    remote: "Manage remote SSH projects: list; connect by exact name; disconnect (only this conversation); status (connections plus git state of local and connected projects); chdir; memory (the project's memory file); copy one file between local:<path> and <project>:<path>; forward/unforward local ports; forget (ends the shared SSH login for the project's host; every session using it must log in again); add (saves and connects: checks the login and the directory)/edit/remove saved projects (only when the user asks).",
     read: `Read a file on a connected remote project. Returns numbered lines (cat -n format), at most ${limits.readMaxLines} lines / ${formatSize(limits.readMaxBytes)} per call; page with offset (1-based line) and limit. Images are returned as images.`,
     edit: "Exact string replacement in a file on a connected remote project, like the local Edit tool: old_string must occur exactly once unless replace_all is true. Read the file first.",
     write: "Create or overwrite a file on a connected remote project (parent directories are created; the write is atomic).",
@@ -63,6 +64,7 @@ export const PARAM = {
 
 export const describeProject = (name: string, sshCommand: string, cwd: string): string => `${name} (${sshCommand}, ${cwd})`;
 export const connectedLine = (description: string): string => `Connected ${description}`;
+export const savedAndConnectedLine = (description: string): string => `Saved and connected ${description}`;
 export const alreadyConnectedLine = (description: string): string => description.replace(" (", " is already connected (");
 const RECONNECT_HEAD = "[remote] Reconnected ";
 const RECONNECT_TAIL = " (used earlier in this conversation).";
@@ -75,7 +77,7 @@ export function cwdOfLine(line: string, name: string, sshCommand: string): strin
   const chdir = chdirLine(name, "");
   if (line.startsWith(chdir)) return line.slice(chdir.length) || undefined;
   const described = describeProject(name, sshCommand, "").slice(0, -1); // `name (ssh, `
-  for (const prefix of [connectedLine(described), alreadyConnectedLine(described), RECONNECT_HEAD + described]) {
+  for (const prefix of [connectedLine(described), savedAndConnectedLine(described), alreadyConnectedLine(described), RECONNECT_HEAD + described]) {
     if (!line.startsWith(prefix)) continue;
     let rest = line.slice(prefix.length);
     if (rest.endsWith(RECONNECT_TAIL)) rest = rest.slice(0, -RECONNECT_TAIL.length);

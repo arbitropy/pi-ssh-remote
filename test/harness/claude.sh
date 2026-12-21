@@ -15,6 +15,9 @@ fi
 FAKE_SCRIPT="$(cd "$(dirname "$FAKE_SCRIPT")" && pwd)/$(basename "$FAKE_SCRIPT")"
 
 eval "$("$HERE/mock-env.sh" env)"
+# Shared logins (ControlMaster sockets) live in a temp runtime directory that is cleaned up, and ended, on exit.
+export SSH_REMOTE_SSH_CONFIG="${SSH_REMOTE_SSH_CONFIG:-$MOCK_ROOT/home/.ssh/config}"
+XDG_RUNTIME_DIR="$(mktemp -d /tmp/pi-ssh-xdg-XXXXXX)"; export XDG_RUNTIME_DIR
 export CLAUDE_CONFIG_DIR="$MOCK_ROOT/claude-config"
 export SSH_REMOTE_STATE_DIR="$MOCK_ROOT/agent"
 export ENABLE_CLAUDEAI_MCP_SERVERS=false
@@ -41,7 +44,7 @@ node -e '
 
 node "$HERE/fake-anthropic.mjs" "$FAKE_SCRIPT" "$FAKE_DIR" "$FAKE_PORT" > "$FAKE_DIR/fake.log" 2>&1 &
 FAKE_PID=$!
-trap 'kill "$FAKE_PID" 2>/dev/null || true' EXIT
+trap '"$HERE/mock-env.sh" logout-all "$XDG_RUNTIME_DIR"; rm -rf "$XDG_RUNTIME_DIR"; kill "$FAKE_PID" 2>/dev/null || true' EXIT
 for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$FAKE_PORT") 2>/dev/null && break; sleep 0.1; done
 echo "claude.sh: fake model on 127.0.0.1:$FAKE_PORT, requests in $FAKE_DIR" >&2
 

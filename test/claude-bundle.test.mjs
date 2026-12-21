@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const plugin = join(root, "claude-code");
-const bundles = ["server.mjs", "cli.mjs"];
+const bundles = ["server.mjs", "cli.mjs", "askpass-helper.mjs"];
 const haveEsbuild = existsSync(join(root, "node_modules", "esbuild"));
 const json = (file) => JSON.parse(readFileSync(file, "utf8"));
 
@@ -35,6 +35,19 @@ test("plugin manifest matches package.json and the files it needs exist", () => 
   assert.deepEqual(mcp.mcpServers.ssh.args, ["${CLAUDE_PLUGIN_ROOT}/dist/server.mjs"]);
   for (const name of bundles) assert.ok(existsSync(join(plugin, "dist", name)), `dist/${name} is missing`);
   assert.doesNotThrow(() => accessSync(join(plugin, "bin", "ssh-remote"), constants.X_OK), "bin/ssh-remote must be executable");
+  // user settings reach the server as environment variables
+  const config = manifest.userConfig;
+  assert.deepEqual(Object.keys(config), ["state_dir", "login_idle", "desktop_prompts"]);
+  assert.deepEqual([config.login_idle.type, config.login_idle.title, config.login_idle.default], ["string", "Shared login idle time", ""]);
+  assert.deepEqual([config.desktop_prompts.type, config.desktop_prompts.title, config.desktop_prompts.default], ["boolean", "Desktop dialogs for SSH prompts", true]);
+  assert.deepEqual(mcp.mcpServers.ssh.env, {
+    SSH_REMOTE_STATE_DIR: "${user_config.state_dir}",
+    SSH_REMOTE_PLUGIN_DATA: "${CLAUDE_PLUGIN_DATA}",
+    SSH_REMOTE_LOGIN_IDLE: "${user_config.login_idle}",
+    SSH_REMOTE_DESKTOP_PROMPTS: "${user_config.desktop_prompts}",
+  });
+  for (const key of Object.keys(config)) assert.ok(JSON.stringify(mcp).includes(`\${user_config.${key}}`), `userConfig ${key} is not wired into .mcp.json`);
+  assert.doesNotMatch(JSON.stringify(manifest), /known-hosts/);
   const market = json(join(root, ".claude-plugin", "marketplace.json"));
   assert.equal(market.name, "pi-ssh-remote");
   assert.equal(market.plugins[0].source, "./claude-code");

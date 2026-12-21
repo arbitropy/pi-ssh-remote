@@ -126,15 +126,20 @@ Delete memory obsolete-proxy-rule.
 
 Deletion only happens when you explicitly request it. Removing a project keeps its memory file.
 
-### Private key authentication
+### How connecting works
 
-Pass an explicit local private key with `-i`:
+`ssh-remote` uses your OpenSSH: a project connects whenever `ssh <its destination>` connects from your terminal (same `~/.ssh/config`, `known_hosts`, keys, agent and jump hosts). When ssh needs to ask you something (trust a new host, a password, a key passphrase), a desktop dialog asks; pi asks in its own UI; with no desktop it stops and tells you to run `ssh-remote login <project>` once in a terminal. One login is shared by every session (Claude Code terminal app, Paseo, headless runs, pi) until it has been idle for 4 hours (setting `login_idle` / `SSH_REMOTE_LOGIN_IDLE`).
+
+- **Requirements:** OpenSSH 8.4 or newer (`ssh` on `PATH`); Linux or macOS (Windows through WSL). On Linux desktops a dialog program for the prompts: `kdialog`, `zenity` or an `ssh-askpass` (your own `SSH_ASKPASS` is used first); macOS uses `osascript`.
+- **Settings:** `login_idle` (plugin option or `SSH_REMOTE_LOGIN_IDLE`, for example `30m`; default `4h`), `desktop_prompts` (plugin option, or `SSH_REMOTE_DESKTOP_PROMPTS=false`: never open a dialog), and `SSH_REMOTE_SSH_CONFIG` (an ssh config file passed with `-F` instead of `~/.ssh/config`; OpenSSH ignores `$HOME` for its config).
+- **Logins:** `ssh-remote login NAME` logs in from a terminal and shares the login; `ssh-remote logout [NAME]` ends one project's login or all of them. `/remote forget` and the plugin's `forget` action also end the login of a project's host.
+- **The project's ssh field** takes only `-p`, `-l`, `-i`, `-J` (and `-o ProxyJump=...`); anything else belongs in `~/.ssh/config`. Identity paths are absolute or start with `~/`.
+- **Adding checks the login and the directory:** the Claude Code plugin's `add` (and `ssh-remote add`) logs in like a connect and looks for the directory. A missing directory on a reachable host is not saved and the host's home and a likely alternative are named; an unreachable host, or a login that needs you, keeps the project saved and says what is needed.
+- Hosts trusted in the old `ssh-remote-known-hosts.json` are accepted automatically once (OpenSSH then records them in `known_hosts`).
 
 ```text
 /remote ssh -i ~/.ssh/id_ed25519 root@gpu-box.example.com -p 2202
 ```
-
-Identity paths must be absolute or start with `~/`. Unencrypted and passphrase-protected private keys are supported. Pi prompts for an encrypted key's passphrase and caches it only in the current process for reconnects; `/remote forget` clears it. When `-i` is present, that key is used exclusively instead of silently falling back to SSH agent or password authentication. Without `-i`, each host tries its SSH agent, configured or default key files, then a cached or prompted password. Default keys are `~/.ssh/id_ed25519`, `~/.ssh/id_ecdsa`, and `~/.ssh/id_rsa`; missing files are skipped.
 
 ### Jump hosts (ProxyJump)
 
@@ -146,9 +151,9 @@ Connect through one or more jump hosts without opening a local SSH tunnel:
 /remote ssh -o ProxyJump=bastion@gateway.example.com developer@dev.internal
 ```
 
-Each hop has its own host-key confirmation, SSH configuration, and authentication. `-i` applies only to the destination; jump hosts use their own configured/default keys or agent. Without command-line or config overrides, jump ports default to 22 and usernames default to the local user, not the destination user. Use brackets for IPv6 jump addresses, for example `user@[2001:db8::1]:2222`.
+OpenSSH makes each hop's host-key check and authentication itself, so every hop's prompts are answered like the destination's. `-i` is passed to ssh for the destination as given. Use brackets for IPv6 jump addresses, for example `user@[2001:db8::1]:2222`.
 
-Reconnects rebuild the same route. Disconnect closes the whole chain; `/remote forget` also clears cached credentials for its jump hosts. Jump servers must allow TCP forwarding to the next host. No direct-connection fallback is attempted if a jump fails.
+Reconnects log in through the same route again. Disconnect ends this session's use of the host only; the shared login stays up for other sessions until it has been idle, and `/remote forget` ends it. Jump servers must allow TCP forwarding to the next host. OpenSSH never falls back to a direct connection if a jump fails.
 
 ## Examples
 
@@ -232,7 +237,7 @@ tools on the local repository.
 | `/remote exec [--on NAME] [--timeout S] [--lines N] COMMAND` | Run one command in the focused project, or in session project `NAME` |
 | `/remote forward [MAPPING...]` | Forward local ports to the focused project's network (default: its saved `forwards`) |
 | `/remote unforward` | Stop extension-managed forwards (the focused project's, or all when the focus is local) |
-| `/remote forget [NAME]` | Disconnect and clear cached passwords and key passphrases for the project's hops |
+| `/remote forget [NAME]` | Disconnect and end the project's shared login (every session using the host has to log in again) |
 | `/remote ssh ARGS...` | Quick path: find or create a project for `ssh ARGS...` (cwd `~`) and connect |
 | `/remote config` | Show output limits, display lines, and the config path |
 | `/remote config display-lines 10` | Set default collapsed preview lines (maximum 50) |
@@ -310,13 +315,13 @@ Remote projects are stored locally in:
 
 **Upgrading from 0.1.x:** the first start rewrites the old endpoint-based file in this shape. The original is copied to `ssh-remote-config.v1.backup.json` (only if that backup does not exist yet), each endpoint becomes one project named after its ssh alias (`ssh befaq-prod` becomes `befaq-prod`) or `user-host`, the active endpoint is dropped, and per-host memory is copied into `ssh-remote-memories/projects/NAME.json` (old files are left in place). A file that cannot be parsed is never overwritten.
 
-New or changed host keys require interactive confirmation and are stored separately from OpenSSH. By default, remote text reads return at most 400 lines or 16 KB, remote command results return the last 200 lines or 8 KB, and all remote tools in one agent turn share a 32 KB output budget. Text reads support `offset`/`limit` continuation without downloading the complete remote file. Oversized command output is streamed to a permission-restricted temporary local file rather than accumulated in memory. Configured limits may be raised only to the extension's hard safety ceilings. Preview-line settings affect only the collapsed UI and never increase model output.
+By default, remote text reads return at most 400 lines or 16 KB, remote command results return the last 200 lines or 8 KB, and all remote tools in one agent turn share a 32 KB output budget. Text reads support `offset`/`limit` continuation without downloading the complete remote file. Oversized command output is streamed to a permission-restricted temporary local file rather than accumulated in memory. Configured limits may be raised only to the extension's hard safety ceilings. Preview-line settings affect only the collapsed UI and never increase model output.
 
 ## Current SSH scope
 
-Connections use the Node.js `ssh2` library; no local OpenSSH executable is required. Command options are `-p`, `-l`, `-i`, `-J`, and `-o ProxyJump=...` (including comma-separated jump chains).
+Connections use the system OpenSSH client with a shared ControlMaster login per host in `$XDG_RUNTIME_DIR/ssh-remote` (else `/tmp/ssh-remote-<uid>`, mode 0700). Each command, SFTP session and port forward is a short `ssh` process on that login (about 50 ms, no new authentication). Command options are `-p`, `-l`, `-i`, `-J`, and `-o ProxyJump=...` (including comma-separated jump chains).
 
-`~/.ssh/config` supports `Host` patterns/negation, `HostName`, `User`, `Port`, `IdentityFile` (multiple entries), `IdentityAgent`, `IdentitiesOnly`, and `ProxyJump`. Command-line options take precedence, and every jump host is resolved independently. For example:
+`~/.ssh/config` is read by OpenSSH itself (`ssh -G` resolves the host, user, port and jump chain), so `Match`, `Include`, `ProxyCommand`, `IdentityFile`, `IdentityAgent`, `IdentitiesOnly` and the rest work as in a terminal. Command-line options take precedence. For example:
 
 ```sshconfig
 Host gateway
@@ -331,13 +336,11 @@ Host work
     IdentityFile ~/.ssh/work_key
 ```
 
-Connect with `/remote ssh work`. Without `IdentityFile`, the default keys above are tried on each host, so ordinary `ssh -J ...` routes also work without an agent when both hosts accept a default key.
-
-This is a supported subset, not full OpenSSH compatibility: system SSH config is not read; `Match` sections and applicable `Include`, `ProxyCommand`, or hostname canonicalization are rejected. Other config directives are not implemented. `IdentitiesOnly yes` disables agent authentication entirely; `IdentityAgent none` also disables it. Config key paths resolve relative to the home directory and support `~/` and `%d/%h/%n/%p/%r/%u/%%` tokens.
+Connect with `/remote ssh work`. Without `IdentityFile`, OpenSSH tries its default keys and the agent on each host, exactly as `ssh -J ...` does in a terminal.
 
 ## Claude Code plugin
 
-The `claude-code/` directory is a Claude Code plugin: an MCP server (`ssh`) plus an `ssh-remote` CLI. It shares the pi catalog (`ssh-remote-config.json`), project memory and known hosts with the pi extension, so projects saved in one are available in the other. Connections use the same `ssh2` code, so the SSH scope above applies.
+The `claude-code/` directory is a Claude Code plugin: an MCP server (`ssh`) plus an `ssh-remote` CLI. It shares the pi catalog (`ssh-remote-config.json`), project memory with the pi extension, so projects saved in one are available in the other. Connections use the same OpenSSH transport, so everything under "How connecting works" applies.
 
 Install:
 
@@ -356,16 +359,16 @@ Startup diagnostics: when the plugin data directory is available the server appe
 
 Tools (all remote tools except `remote` take a required `project`, which must be connected in this session or be one that reconnects by itself, see above):
 
-- `remote`: list, connect, disconnect, status, chdir, memory, copy, forward/unforward, forget, add/edit/remove saved projects.
+- `remote`: list, connect, disconnect, status, chdir, memory, copy, forward/unforward, forget, add (saves and connects), edit, remove.
 - `read`, `write`, `edit`: files on the remote (numbered lines with `offset`/`limit`; atomic writes; exact string replacement).
 - `bash`: a command in the project directory; long output is cut to the tail and saved to a local file (use `read` for file contents: it keeps the beginning and pages with `offset`). `timeout` is in milliseconds (default 120000, at most 3600000, which is one hour; larger values are clamped). The optional `stdin_file` streams a local file (up to 50 MB) into the command's stdin, for example SQL for `psql -f -`, so it need not be inlined into the command; without it stdin is at EOF, so a command that reads it does not hang.
 - `grep`, `glob`: content search with ripgrep (which honours `.gitignore`; the `grep -r` fallback skips `.git` and `node_modules`) and glob search with fd or find (skipping `.git` and `node_modules`).
 
 Guards are enforced by the server and ask through Claude Code's approval dialog: `readonly` blocks `write`/`edit` and asks before any `bash` command that is not provably read-only, `confirm` asks before every `write`, `edit` and `bash`. A declined or unanswerable dialog is a denial, so headless `-p` runs deny guarded calls. Hosts that embed Claude Code (for example Paseo) cancel these dialogs automatically, so guarded calls are refused there; the error says that the dialog was cancelled, not that the user declined. Use a relaxed guard (`ssh-remote edit NAME guard=`) for such hosts.
 
-Authentication: ssh-agent and unencrypted keys. A new or changed host key is confirmed in a dialog and stored in `ssh-remote-known-hosts.json`. Passphrases and passwords cannot be asked for, so load encrypted keys into ssh-agent first.
+Connecting: see "How connecting works". In the plugin, prompts go to a desktop dialog when there is one (option `desktop_prompts`); otherwise the error tells the model to ask you to run `ssh-remote login NAME` in a terminal. A changed host key is always refused, and nothing is sent to it.
 
-CLI: the plugin's `bin/` is on the PATH of Claude Code's Bash tool, so type `!ssh-remote list|add|edit|remove|memory|status` in a session (`ssh-remote help` for the forms; they match `/remote add|edit|remove|memory`). Inside a session the CLI uses the same state directory as that session's server. Guard changes made with `edit` apply to the running session at once.
+CLI: the plugin's `bin/` is on the PATH of Claude Code's Bash tool, so type `!ssh-remote list|add|edit|remove|memory|login|logout|status` in a session (`ssh-remote help` for the forms; they match `/remote add|edit|remove|memory`). Inside a session the CLI uses the same state directory as that session's server. Guard changes made with `edit` apply to the running session at once.
 
 Status line (optional): the server writes a stable launcher into its plugin data directory, so a user setting can point at it (`ssh: prod● staging○`, `(ro)`/`(confirm)` for guards):
 

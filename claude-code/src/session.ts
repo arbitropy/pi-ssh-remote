@@ -4,7 +4,6 @@
  * extension's logic (index.ts) minus focus, UI, and persistence: nothing survives the process.
  */
 
-import type { Client as SshClient, ClientChannel } from "ssh2";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -13,7 +12,10 @@ import { createServer, type Server, type Socket } from "node:net";
 import { quote } from "../../src/shell.ts";
 import { formatSize } from "../../src/truncate.ts";
 import { parseSshCommand, poolKey, type ParsedSsh } from "../../src/ssh/config.ts";
-import { createSshAuthenticator } from "../../src/ssh/auth.ts";
+import { createOpenSsh, SshLoginError, type LoginRoute, type RemoteChannel, type RemoteClient } from "../../src/ssh/openssh.ts";
+import { describeLoginError } from "../../src/ssh/login-errors.ts";
+import { desktopPromptsAvailable } from "../../src/ssh/binary.ts";
+import { checkDirectory, probeDirectoryResult, probeFailure, type ProjectProbe } from "../../src/ssh/verify.ts";
 import { HOME_CWD, loadCatalog, parseForwardSpec, serializeForward, unknownProjectMessage, type Catalog, type ForwardSpec } from "../../src/catalog.ts";
 import { ensureProjectMemory, loadProjectMemory, projectMemoryPath, projectMemorySnapshot } from "../../src/memory.ts";
 import {
@@ -21,14 +23,14 @@ import {
   type InstructionFile, type MemorySnapshot,
 } from "../../src/context.ts";
 import { abortedError, execRemote, isReconnectable, openAbortableExec, untilAborted, withSftp } from "../../src/exec.ts";
-import { createKnownHosts, createPool, resolveCwd, type ConnectUi, type PoolConn } from "../../src/pool.ts";
+import { createPool, resolveCwd, type PoolConn } from "../../src/pool.ts";
 import { explainUnsafe, guardConfirmBody, guardMeaning, guardVerdict } from "../../src/guard.ts";
 import { buildGitScript, compareGit, formatGitBlock, gatherLocalGit, GIT_TIMEOUT_SECONDS, LOCAL_LABEL, newGitDelimiter, parseGitScriptOutput, type GitEntry, type GitResult } from "../../src/gitstatus.ts";
 import { parseCopyEndpoint } from "../../src/copy.ts";
 import { copyFile, localSide, remoteSide, resolveSidePath, type FileSide } from "../../src/transfer.ts";
 import { CONFIG_FILE, KNOWN_HOSTS_FILE, MEMORY_DIR, stateDir } from "./paths.ts";
 import { readHookFile, removeSessionState, writeSessionState } from "./state.ts";
-import { alreadyConnectedLine, connectedLine, describeProject, reconnectedLine } from "./text.ts";
+import { alreadyConnectedLine, connectedLine, describeProject, reconnectedLine, savedAndConnectedLine } from "./text.ts";
 import { usedProjects, type UsedProject } from "./transcript.ts";
 
 /** A project connected (or dropped) in this session. `key`/`parsed` identify its pooled connection while connected. */
@@ -65,8 +67,6 @@ const firstLine = (text: string): string => text.split("\n")[0] ?? text;
 export const notConnectedMessage = (name: string): string =>
   `Remote project "${name}" is not connected in this session; connect it first with remote(action="connect", name="${name}").`;
 
-export const SECRETS_MESSAGE = "Claude Code can't ask for secrets (key passphrase or password). Load the key into ssh-agent (ssh-add <key>) or use key login, then connect again.";
-
 const guardBlocked = (project: string, tool: string): string =>
   `Blocked: ${project} has guard readonly, which forbids ${tool === "copy" ? "copying files into it" : tool}. Ask the user to make this change or to relax the guard (ssh-remote edit ${project} guard=).`;
 const guardWhat = (tool: string): string => tool === "bash" ? "command" : tool;
@@ -83,8 +83,14 @@ export function createSession(deps: SessionDeps) {
   const localCwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
   // Verified: Claude Code spawns stdio servers directly. CLAUDE_PID is deliberately not read: it can be inherited from an outer session.
   const claudePid = process.ppid;
-  const credentials = { passwords: new Map<string, string>(), keyPassphrases: new Map<string, string>() };
-  const auth = createSshAuthenticator(credentials);
+  // Logins use the system OpenSSH client; a desktop dialog (when there is a desktop) answers its prompts, and the login is
+  // shared by every session until it has been idle for a while. Hosts trusted in the old JSON store are accepted once more.
+  const route: LoginRoute = { kind: desktopPromptsAvailable() ? "desktop" : "none" };
+  const transport = createOpenSsh({ route, legacyKnownHostsFile: KNOWN_HOSTS_FILE });
+  const loginCommand = (name: string): string => `ssh-remote login ${name}`;
+  /** A failed login as the error the model sees: one clear message per reason, with what the user can do. */
+  const loginFailure = (error: unknown, name: string): Error =>
+    error instanceof SshLoginError ? new Error(describeLoginError(error, { project: name, loginCommand: loginCommand(name), idle: transport.loginIdle })) : error as Error;
   const projects: SessionProject[] = [];
   const forwards = new Map<number, ForwardEntry>();
   const reconnecting = new Map<string, Promise<PoolConn>>();
@@ -141,19 +147,8 @@ export function createSession(deps: SessionDeps) {
     return untilAborted(turn, signal);
   };
 
-  const uiFor = (signal?: AbortSignal): ConnectUi => ({
-    confirm: async (title, message) => {
-      const answer = await ask(`${title}\n${message}`, signal);
-      if (answer === "accept") return true;
-      if (answer === "decline") return false;
-      throw new Error(`Could not confirm the host key for ${firstLine(message)}: the dialog was cancelled or cannot be shown here. Connect once from an interactive Claude Code session (or pi) to trust it.`);
-    },
-    secret: async (label) => { throw new Error(`${label}: ${SECRETS_MESSAGE}`); },
-  });
-
   const pool = createPool({
-    auth,
-    knownHosts: createKnownHosts(KNOWN_HOSTS_FILE),
+    transport,
     onClose: (conn) => { void handleConnectionDrop(conn); },
   });
 
@@ -163,15 +158,17 @@ export function createSession(deps: SessionDeps) {
     if (key && !connectedUsing(key).length) pool.close(key);
   };
 
-  // Replaces a dead pooled connection (cached credentials only, no prompts) and re-resolves the cwd of every
+  // Replaces a dead pooled connection (logging in again; it asks on the desktop only when there is one) and re-resolves the cwd of every
   // connected project that uses it. Concurrent callers share one attempt per host.
-  const reconnectConn = (rt: SessionProject, stale: SshClient | undefined): Promise<PoolConn> => {
+  const reconnectConn = (rt: SessionProject, stale: RemoteClient | undefined): Promise<PoolConn> => {
     const key = rt.key!;
     const inflight = reconnecting.get(key);
     if (inflight) return inflight;
     const started = generation;
     const attempt = (async () => {
-      const conn = await pool.reconnect(rt.parsed!, stale);
+      let conn: PoolConn;
+      try { conn = await pool.reconnect(rt.parsed!, stale); }
+      catch (error) { throw loginFailure(error, rt.name); }
       if (generation !== started) { pool.close(key); throw new Error("The session was reset"); }
       const notes: string[] = [];
       for (const project of connectedUsing(key)) {
@@ -210,7 +207,7 @@ export function createSession(deps: SessionDeps) {
     return rt;
   };
 
-  const withReconnect = async <T>(rt: SessionProject, operation: (client: SshClient) => Promise<T>, signal?: AbortSignal): Promise<T> => {
+  const withReconnect = async <T>(rt: SessionProject, operation: (client: RemoteClient) => Promise<T>, signal?: AbortSignal): Promise<T> => {
     requireConnected(rt);
     if (signal?.aborted) throw abortedError();
     const first = (rt.key ? pool.get(rt.key) : undefined) ?? await untilAborted(reconnectConn(rt, undefined), signal);
@@ -231,7 +228,7 @@ export function createSession(deps: SessionDeps) {
   };
 
   // One round trip: a POSIX sh script prints every applicable AGENTS.md/CLAUDE.md. A failure rejects and leaves the previous entry.
-  const refreshContext = async (rt: SessionProject, client: SshClient): Promise<void> => {
+  const refreshContext = async (rt: SessionProject, client: RemoteClient): Promise<void> => {
     const delimiter = newDelimiter();
     const timeoutSeconds = CONTEXT_FETCH_TIMEOUT_SECONDS;
     // execRemote has no timer until the channel opens; the deadline also covers a remote that never answers.
@@ -244,7 +241,7 @@ export function createSession(deps: SessionDeps) {
   };
 
   /** Refreshes the project's instruction files; never throws. A failure is kept in `rt.contextError` and the stale cache stays. */
-  const loadContext = async (rt: SessionProject, client?: SshClient): Promise<void> => {
+  const loadContext = async (rt: SessionProject, client?: RemoteClient): Promise<void> => {
     try {
       if (client) await refreshContext(rt, client);
       else await withReconnect(rt, (live) => refreshContext(rt, live));
@@ -348,12 +345,12 @@ export function createSession(deps: SessionDeps) {
     let resolved: { cwd: string; unavailableCwd?: string };
     const started = generation;
     try {
-      const conn = await untilAborted(pool.acquire(parsed, uiFor(signal)), signal);
+      const conn = await untilAborted(pool.acquire(parsed, route, signal), signal);
       resolved = await resolveCwd(conn.client, startCwd ?? rt?.cwd ?? project.cwd);
       if (generation !== started) throw new Error("The session was reset while connecting; connect again.");
     } catch (error) {
       if (!connectedUsing(key).length) pool.close(key);
-      throw error;
+      throw loginFailure(error, name);
     }
     const previousKey = rt?.connected ? rt.key : undefined;
     if (rt) Object.assign(rt, { cwd: resolved.cwd, connected: true, key, parsed, home: undefined, disconnectedByRequest: undefined });
@@ -378,17 +375,45 @@ export function createSession(deps: SessionDeps) {
     return attempt;
   };
 
-  /** The text of an explicit connect (or "already connected") result. */
-  const connect = async (name: string, signal?: AbortSignal): Promise<string> => {
+  /** The text of an explicit connect (or "already connected") result; `saved` is for a project that was just added. */
+  const connect = async (name: string, signal?: AbortSignal, options: { saved?: boolean } = {}): Promise<string> => {
     const { rt, already, unavailableCwd } = await connectShared(name, signal);
-    return connectReport(rt, already ? alreadyConnectedLine(describe(rt)) : connectedLine(describe(rt)), unavailableCwd);
+    const header = already ? alreadyConnectedLine(describe(rt)) : (options.saved ? savedAndConnectedLine : connectedLine)(describe(rt));
+    return connectReport(rt, header, unavailableCwd);
   };
 
-  const disconnect = async (name: string, forgetCredentials = false): Promise<void> => {
+  /**
+   * Checks a project that is not saved yet (or whose ssh or directory is about to change): logs in the way a connect would and
+   * looks for the directory. A login that fails is a result, not an exception; the login itself is kept for the connect that follows.
+   */
+  const probeProject = async (name: string, ssh: string, cwd: string, signal?: AbortSignal, keep = false): Promise<ProjectProbe> => {
+    const parsed = parseSshCommand(ssh);
+    const key = poolKey(parsed);
+    try {
+      const conn = await untilAborted(pool.acquire(parsed, route, signal), signal);
+      const check = await withReconnectOn(parsed, conn, (client) => checkDirectory(client, cwd));
+      if ((!check.exists || !keep) && !connectedUsing(key).length) pool.close(key);
+      return probeDirectoryResult(check, cwd);
+    } catch (error) {
+      if (!connectedUsing(key).length) pool.close(key);
+      return probeFailure(error, name, loginCommand(name), transport.loginIdle);
+    }
+  };
+
+  /** One operation on a pooled connection that is not tied to a session project; a lost connection is retried once on a fresh login. */
+  const withReconnectOn = async <T>(parsed: ParsedSsh, conn: PoolConn, operation: (client: RemoteClient) => Promise<T>): Promise<T> => {
+    try { return await operation(conn.client); }
+    catch (error) {
+      if (!isReconnectable(error)) throw error;
+      return operation((await pool.reconnect(parsed, conn.client, route)).client);
+    }
+  };
+
+  const disconnect = async (name: string, endLogin = false): Promise<void> => {
     let rt = findSession(name);
     const saved = catalog().projects[name];
     const parsed = rt?.parsed ?? (() => { try { return parseSshCommand(saved?.ssh ?? ""); } catch { return undefined; } })();
-    if (!rt && !(forgetCredentials && parsed) && !saved) throw new Error(`Project "${name}" is not in this session`);
+    if (!rt && !(endLogin && parsed) && !saved) throw new Error(`Project "${name}" is not in this session`);
     // A saved project this process never connected may have been used earlier in the conversation: remember that the user turned it off.
     if (!rt && saved) projects.push(rt = { name, cwd: saved.cwd, connected: false });
     if (rt) {
@@ -400,7 +425,7 @@ export function createSession(deps: SessionDeps) {
       await stopForwards(name);
       closeIfUnused(rt.key);
     }
-    if (forgetCredentials && parsed) for (const hop of [...(parsed.jumps ?? []), parsed]) auth.forget(hop);
+    if (endLogin && parsed) await transport.logout(parsed);
     persist();
   };
 
@@ -489,7 +514,7 @@ export function createSession(deps: SessionDeps) {
       throw new Error(`Local port ${spec.localPort} is already forwarded for project ${existing.project}`);
     }
     const server = createServer((socket: Socket) => {
-      void withReconnect(rt, (client) => new Promise<ClientChannel>((resolve, reject) =>
+      void withReconnect(rt, (client) => new Promise<RemoteChannel>((resolve, reject) =>
         client.forwardOut("127.0.0.1", 0, spec.remoteHost, spec.remotePort, (error, stream) =>
           error ? reject(error) : resolve(stream)))).then((stream) => {
             socket.on("error", () => stream.close());
@@ -680,7 +705,7 @@ export function createSession(deps: SessionDeps) {
 
   // ---- reset ----------------------------------------------------------------------------------------------
 
-  /** Back to the startup state (Claude Code's /clear or /resume): nothing connected, no cached credentials, notes or context. */
+  /** Back to the startup state (Claude Code's /clear or /resume): nothing connected, no notes or context (shared logins stay up for other sessions). */
   const reset = async (): Promise<void> => {
     generation++;
     const stopping = stopForwards();
@@ -695,8 +720,6 @@ export function createSession(deps: SessionDeps) {
     intros.clear();
     transcriptCache = undefined;
     pendingNotes.length = 0;
-    credentials.passwords.clear();
-    credentials.keyPassphrases.clear();
     persist();
     await stopping;
   };
@@ -712,7 +735,7 @@ export function createSession(deps: SessionDeps) {
   return {
     localCwd, claudePid, catalog, projects, findSession, requireConnected, withReconnect, ensureProject, remotePath,
     connect, disconnect, remove, chdir, describe, switchContextText, connectContextText, markContextDelivered, takeIntro, takeRedelivery, contextCompacted, cachedInstructions, memorySnapshot, memoryReport,
-    forward, forwardsOf, stopForwards, persist, statusText, enforceGuard, copy, announce, takeNotes, reset, shutdown,
+    probeProject, forward, forwardsOf, stopForwards, persist, statusText, enforceGuard, copy, announce, takeNotes, reset, shutdown,
   };
 }
 

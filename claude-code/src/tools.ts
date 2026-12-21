@@ -1,9 +1,10 @@
 /** Tool schemas, argument validation, and handlers. Handlers throw plain Errors; `callTool` turns them into isError results. */
 
-import type { ClientChannel } from "ssh2";
+import type { RemoteChannel } from "../../src/ssh/openssh.ts";
 import { createReadStream, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
+import { probeMessage } from "../../src/ssh/verify.ts";
 import { quote } from "../../src/shell.ts";
 import { DEFAULT_MAX_BYTES, formatSize } from "../../src/truncate.ts";
 import {
@@ -274,25 +275,10 @@ function checkStdinFile(session: Session, value: string): { path: string; size: 
 }
 
 /**
- * ssh2's `signal()` does nothing once the channel's writable side has ended (SSH itself allows a signal request after
- * EOF), but abort and timeout must still send TERM to the remote process (closing a channel alone does not stop it).
- * After a streamed stdin_file has ended the channel, this sends it through ssh2's protocol object, as signal() does.
- */
-function signalAfterEof(stream: ClientChannel): void {
-  const channel = stream as unknown as { outgoing?: { id: number; state: string }; _client?: { _protocol?: { signal(id: number, name: string): void } } };
-  const viaWritable = stream.signal.bind(stream);
-  stream.signal = (name: string): void => {
-    viaWritable(name);
-    if (stream.writable || !channel.outgoing || !["open", "eof"].includes(channel.outgoing.state)) return;
-    try { channel._client?._protocol?.signal(channel.outgoing.id, name); } catch { /* channel may already be gone */ }
-  };
-}
-
-/**
  * Streams a local file into the exec channel's stdin and ends it at EOF. Stops quietly when the command exits
  * without reading everything (the channel closes) and when the call is aborted.
  */
-function streamStdin(stream: ClientChannel, path: string, signal?: AbortSignal): void {
+function streamStdin(stream: RemoteChannel, path: string, signal?: AbortSignal): void {
   const source = createReadStream(path);
   const stop = (): void => { source.unpipe(stream); source.destroy(); };
   source.on("error", () => { stop(); try { stream.end(); } catch { /* channel may already be gone */ } });
@@ -327,11 +313,10 @@ async function runBash(session: Session, rt: SessionProject, command: string, ti
   const output = new RemoteExecAccumulator(limits.execMaxLines, limits.execMaxBytes);
   let result: { code: number | null; timedOut: boolean };
   try {
-    // Without stdin_file the command reads /dev/null, so it gets EOF at once while the channel stays writable and
-    // abort/timeout can use ssh2's public signal(). Only a streamed stdin_file ends the channel and needs signalAfterEof.
-    const line = stdin ? remoteCommandLine(command, seconds, rt.cwd) : `${remoteCommandLine(command, seconds, rt.cwd)} </dev/null`;
+    // Without stdin_file the command reads /dev/null; with it the local file is streamed in and ends the channel's stdin.
+    const base = remoteCommandLine(command, seconds, rt.cwd, { mergeStderr: true }); // the tool shows both streams together
+    const line = stdin ? base : `${base} </dev/null`;
     const stream = await session.withReconnect(rt, (client) => openAbortableExec(client, line, signal), signal);
-    if (stdin) signalAfterEof(stream);
     const finished = runExecChannel(stream, seconds, (chunk) => output.append(chunk), (chunk) => output.append(chunk), signal);
     // Listeners are attached before the file is streamed in.
     if (stdin) streamStdin(stream, stdin.path, signal);
@@ -463,7 +448,7 @@ async function remote(session: Session, args: Args, signal?: AbortSignal): Promi
       return text(`Disconnected ${name}.`);
     case "forget":
       await session.disconnect(need("name"), true);
-      return text(`Disconnected ${name} and cleared its cached credentials.`);
+      return text(`Disconnected ${name} and ended its shared login.`);
     case "chdir": {
       need("name");
       if (!fields.cwd) throw new Error("cwd is required for chdir");
@@ -499,21 +484,31 @@ async function remote(session: Session, args: Args, signal?: AbortSignal): Promi
       if (catalog.projects[added]) throw new Error(`Project "${added}" already exists; use action "edit" to change it`);
       if (!fields.ssh || !fields.cwd) throw new Error("add requires name, ssh, and cwd");
       const project = applyProjectFields(undefined, fields);
+      // Check the login and the directory first, like a connect would; only a missing directory on a reachable host stops the save.
+      const probe = await session.probeProject(added, project.ssh, project.cwd, signal, true);
+      if (probe.kind === "missing-dir") return fail(probeMessage("add", added, probe, ""));
       catalog.projects[added] = project;
       saveCatalog(CONFIG_FILE, catalog);
       session.persist();
-      return text(`Saved remote project ${added} (${project.ssh}, ${project.cwd}). Not connected; connect with remote(action="connect", name="${added}").`);
+      if (probe.kind !== "ok") return text(probeMessage("add", added, probe, ""));
+      try { return text(await session.connect(added, signal, { saved: true })); }
+      catch (error) { return text(`Saved ${added}, but connecting failed: ${(error as Error).message}`); }
     }
     case "edit": {
       const existing = catalog.projects[name];
       if (!existing) throw new Error(unknownProjectMessage(catalog, name));
       if (!Object.values(fields).some((value) => value !== undefined)) throw new Error("edit needs at least one of ssh, cwd, note, guard, local, forwards");
       const updated = applyProjectFields(existing, fields);
-      if (updated.ssh !== existing.ssh && session.findSession(name)?.connected) throw new Error(`Project ${name} is connected; disconnect it before changing ssh`);
+      const connected = session.findSession(name)?.connected === true;
+      if (updated.ssh !== existing.ssh && connected) throw new Error(`Project ${name} is connected; disconnect it before changing ssh`);
+      const summary = `Updated remote project ${name} (${updated.ssh}, ${updated.cwd}).`;
+      // A changed ssh or directory of a project that is not connected is checked like an add; a missing directory reverts the edit.
+      const probe = !connected && (updated.ssh !== existing.ssh || updated.cwd !== existing.cwd) ? await session.probeProject(name, updated.ssh, updated.cwd, signal) : undefined;
+      if (probe?.kind === "missing-dir") return fail(probeMessage("edit", name, probe, summary));
       catalog.projects[name] = updated;
       saveCatalog(CONFIG_FILE, catalog);
       session.persist();
-      return text(`Updated remote project ${name} (${updated.ssh}, ${updated.cwd}).`);
+      return text(probe && probe.kind !== "ok" ? probeMessage("edit", name, probe, summary) : summary);
     }
     default: { // remove
       if (!catalog.projects[need("name")]) throw new Error(unknownProjectMessage(catalog, name));

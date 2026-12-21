@@ -34,8 +34,7 @@
     "build:claude": "node scripts/build-claude.mjs"
   },
   "dependencies": {
-    "ssh-config": "^5.3.0",
-    "ssh2": "^1.17.0"
+    "ssh2": "1.17.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
