@@ -24,11 +24,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/petrichor20211/pi-ssh-remote.git"
+    "url": "git+https://github.com/arbitropy/pi-ssh-remote.git"
   },
-  "homepage": "https://github.com/petrichor20211/pi-ssh-remote#readme",
+  "homepage": "https://github.com/arbitropy/pi-ssh-remote#readme",
   "bugs": {
-    "url": "https://github.com/petrichor20211/pi-ssh-remote/issues"
+    "url": "https://github.com/arbitropy/pi-ssh-remote/issues"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"
