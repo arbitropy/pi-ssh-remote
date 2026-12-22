@@ -3,8 +3,8 @@
  * Pure module (no Pi runtime): callers pass a plain view of the catalog and the session.
  */
 
-import { LOCAL_FOCUS, type Project } from "./catalog.ts";
-import { guardMeaning } from "./guard.ts";
+import { LOCAL_FOCUS, type Project } from "ssh-remote-core/catalog";
+import { guardMeaning } from "ssh-remote-core/guard";
 
 export interface SessionView { name: string; cwd: string; connected: boolean }
 

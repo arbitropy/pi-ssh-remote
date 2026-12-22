@@ -31,10 +31,10 @@
     "url": "https://github.com/petrichor20211/pi-ssh-remote/issues"
   },
   "scripts": {
-    "build:claude": "node scripts/build-claude.mjs"
+    "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "ssh2": "1.17.0"
+    "ssh-remote-core": "file:../ssh-remote-core"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
@@ -46,9 +46,5 @@
     "extensions": [
       "./index.ts"
     ]
-  },
-  "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "esbuild": "0.28.2"
   }
 }

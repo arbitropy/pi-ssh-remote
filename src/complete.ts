@@ -3,7 +3,7 @@
  */
 
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
-import { LOCAL_FOCUS, PROJECT_FIELDS } from "./catalog.ts";
+import { LOCAL_FOCUS, PROJECT_FIELDS } from "ssh-remote-core/catalog";
 
 const SUBCOMMANDS: AutocompleteItem[] = [
   { value: "list", label: "list", description: "List saved remote projects and the current focus" },

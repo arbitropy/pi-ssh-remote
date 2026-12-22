@@ -37,43 +37,43 @@ import {
   type ReadOperations,
   type WriteOperations,
 } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_MAX_BYTES, formatSize } from "./src/truncate.ts";
+import { DEFAULT_MAX_BYTES, formatSize } from "ssh-remote-core/truncate";
 import { Text, type AutocompleteItem } from "@earendil-works/pi-tui";
 
-import { quote, shellWords } from "./src/shell.ts";
-import { parseSshCommand, poolKey, type ParsedSsh } from "./src/ssh/config.ts";
-import { createOpenSsh, SshLoginError, type LoginRoute, type RemoteChannel, type RemoteClient } from "./src/ssh/openssh.ts";
-import { describeLoginError } from "./src/ssh/login-errors.ts";
-import { buildFindScript, buildGrepScript, GrepCollector, grepLimits, LineSplitter, parseFindOutput } from "./src/remote-search.ts";
+import { quote, shellWords } from "ssh-remote-core/shell";
+import { parseSshCommand, poolKey, type ParsedSsh } from "ssh-remote-core/ssh/config";
+import { createOpenSsh, SshLoginError, type LoginRoute, type RemoteChannel, type RemoteClient } from "ssh-remote-core/ssh/openssh";
+import { describeLoginError } from "ssh-remote-core/ssh/login-errors";
+import { buildFindScript, buildGrepScript, GrepCollector, grepLimits, LineSplitter, parseFindOutput } from "ssh-remote-core/remote-search";
 import {
   HOME_CWD, LOCAL_FOCUS, DEFAULT_READ_MAX_LINES, DEFAULT_READ_MAX_BYTES, DEFAULT_EXEC_MAX_LINES, DEFAULT_EXEC_MAX_BYTES,
   applyProjectFields, configuredDisplayLines, configuredOutputLimits, loadCatalog, migrateCatalogFile, parseAddArgs, parseDisplayLines,
   parseEditArgs, parseForwardSpec, parseOutputBytes, parseOutputLines, projectNameForSsh, saveCatalog, serializeForward,
   unknownProjectMessage, validateProjectName, type Catalog, type ForwardSpec, type ProjectFields,
-} from "./src/catalog.ts";
+} from "ssh-remote-core/catalog";
 import {
   ensureProjectMemory, formatMemoryEntries, loadProjectMemory, migrateMemories, projectMemoryPath, projectMemorySnapshot, serverIdsForSsh,
-} from "./src/memory.ts";
+} from "ssh-remote-core/memory";
 import {
   buildContextScript, CONTEXT_FETCH_TIMEOUT_SECONDS, CONTEXT_MAX_AGE_MS, CONTEXT_PROMPT_TIMEOUT_MS, CONTEXT_RETRY_BACKOFF_MS, contextSummary,
   formatSwitchContext, instructionLabel, newDelimiter, parseContextOutput, renderInstructionBlocks, sameInstructionPaths, toContextFiles,
   type InstructionFile, type MemorySnapshot,
-} from "./src/context.ts";
+} from "ssh-remote-core/context";
 import {
   abortedError, DEFAULT_REMOTE_TIMEOUT_SECONDS, execRemote, execRemoteLimited, isDirectoryMode, isReconnectable, limitRemoteToolResult,
   missingAsFalse, openAbortableExec, parseRemoteTimeout, remoteCommandLine, REMOTE_SEARCH_TIMEOUT_SECONDS,
   runExecChannel, sftpCall, sftpStat, untilAborted, withSftp, writeRemoteFileAtomic,
   OUTPUT_FOOTER_RESERVE_BYTES,
-} from "./src/exec.ts";
-import { createPool, resolveCwd, type ConnectUi, type PoolConn } from "./src/pool.ts";
+} from "ssh-remote-core/exec";
+import { createPool, resolveCwd, type ConnectUi, type PoolConn } from "ssh-remote-core/pool";
 import { focusLabel, formatProjectList, projectMemorySection, remotePrompt, renderPromptSections, type RemoteView } from "./src/prompt.ts";
 import { parseSessionState, SESSION_STATE_ENTRY_TYPE, type SessionState } from "./src/session.ts";
 import { askSecret, NON_INTERACTIVE_DIALOG_TIMEOUT_MS, previewRemoteOutput, renderRemoteControlCall, renderRemoteControlResult, withProjectPrefix } from "./src/render.ts";
-import { explainUnsafe, guardBlockedMessage, guardConfirmBody, guardDeclinedMessage, guardNoUiMessage, guardVerdict } from "./src/guard.ts";
+import { explainUnsafe, guardBlockedMessage, guardConfirmBody, guardDeclinedMessage, guardNoUiMessage, guardVerdict } from "ssh-remote-core/guard";
 import { remoteArgumentCompletions, suppressRemoteCompletionsBeforeSuffix } from "./src/complete.ts";
-import { buildGitScript, compareGit, formatGitBlock, gatherLocalGit, GIT_TIMEOUT_SECONDS, LOCAL_LABEL, newGitDelimiter, parseGitScriptOutput, type GitEntry, type GitResult } from "./src/gitstatus.ts";
-import { parseCopyArgs, parseCopyEndpoint } from "./src/copy.ts";
-import { copyFile, localSide, remoteSide, resolveSidePath, type FileSide } from "./src/transfer.ts";
+import { buildGitScript, compareGit, formatGitBlock, gatherLocalGit, GIT_TIMEOUT_SECONDS, LOCAL_LABEL, newGitDelimiter, parseGitScriptOutput, type GitEntry, type GitResult } from "ssh-remote-core/gitstatus";
+import { parseCopyArgs, parseCopyEndpoint } from "ssh-remote-core/copy";
+import { copyFile, localSide, remoteSide, resolveSidePath, type FileSide } from "ssh-remote-core/transfer";
 
 /** A project used in this session. `key`/`parsed` identify its pooled connection while connected. */
 interface SessionProject {

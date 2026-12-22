@@ -4,8 +4,8 @@
  * catalog projects when loaded. Pure module (no Pi runtime).
  */
 
-import { LOCAL_FOCUS, type Catalog } from "./catalog.ts";
-import { parseSshCommand, poolKey } from "./ssh/config.ts";
+import { LOCAL_FOCUS, type Catalog } from "ssh-remote-core/catalog";
+import { parseSshCommand, poolKey } from "ssh-remote-core/ssh/config";
 
 export const SESSION_STATE_ENTRY_TYPE = "pi-ssh-remote-state";
 
