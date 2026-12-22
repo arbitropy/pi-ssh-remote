@@ -34,7 +34,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "ssh-remote-core": "git+ssh://git@github.com/arbitropy/ssh-remote-core.git#v0.1.0"
+    "ssh-remote-core": "github:arbitropy/ssh-remote-core#v0.1.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
