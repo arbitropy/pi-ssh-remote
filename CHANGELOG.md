@@ -48,7 +48,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Rel
 
 ### Fixed
 
-- Honored `SSH_REMOTE_STATE_DIR` when resolving the shared catalog, project memories, and legacy known-hosts paths (falling back to Pi's agent dir), matching `cc-ssh-remote` and `agy-ssh-remote`.
+- Honored `SSH_REMOTE_STATE_DIR` and host-agnostic `~/.config/ssh-remote/settings.json` (`stateDir`) when resolving the shared catalog, project memories, and legacy known-hosts paths (falling back to Pi's agent dir), matching `cc-ssh-remote` and `agy-ssh-remote`.
 - Stopped rewriting agent-supplied absolute local paths onto the remote project (non-Windows hosts): with a remote focus, an absolute path under the local working directory used to be silently translated to the remote directory, and is now used as given.
 - Made every `remote` result that reports a focus end with exactly one `Focus:` line; `focus` repeated it (`Focus: local` twice, or the project in two forms).
 - Let `/remote edit NAME key=value...` take unquoted multi-word values: a value runs until the next `key=` token, so `/remote edit prod note=Staging server` no longer fails on `server`. Quoted values still work.

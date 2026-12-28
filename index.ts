@@ -61,7 +61,7 @@ import {
 import { type ConnectUi } from "ssh-remote-core/pool";
 import { createSessionRuntime, type GuardConfirmation, type SessionProject } from "ssh-remote-core/session";
 import { remoteBash, remoteGrep, remoteRead } from "ssh-remote-core/operations";
-import { configFile, knownHostsFile, memoryDir, usableDir } from "ssh-remote-core/paths";
+import { configFile, knownHostsFile, memoryDir, readUserSettings, usableDir } from "ssh-remote-core/paths";
 import { parseCopyArgs } from "ssh-remote-core/copy";
 import { focusLabel, formatProjectList, projectMemorySection, remotePrompt, renderPromptSections, type RemoteView } from "./src/prompt.ts";
 import { parseSessionState, SESSION_STATE_ENTRY_TYPE, type SessionState } from "./src/session.ts";
@@ -90,8 +90,8 @@ interface PromptSectionHost {
   };
 }
 
-// Honor SSH_REMOTE_STATE_DIR like cc-ssh-remote and agy-ssh-remote; fall back to Pi's agent dir (which honors PI_CODING_AGENT_DIR and USERPROFILE).
-const STATE_DIR = usableDir(process.env.SSH_REMOTE_STATE_DIR) ?? getAgentDir();
+// Honor SSH_REMOTE_STATE_DIR, PI_CODING_AGENT_DIR, and host-agnostic ~/.config/ssh-remote/settings.json before falling back to Pi's agent dir.
+const STATE_DIR = usableDir(process.env.SSH_REMOTE_STATE_DIR) ?? usableDir(process.env.PI_CODING_AGENT_DIR) ?? readUserSettings().stateDir ?? getAgentDir();
 const KNOWN_HOSTS_FILE = knownHostsFile(STATE_DIR);
 const CONFIG_FILE = configFile(STATE_DIR);
 const MEMORY_DIR = memoryDir(STATE_DIR);
