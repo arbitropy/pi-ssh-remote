@@ -97,7 +97,7 @@ Switch tools back to this machine, or to another project, with:
 
 Pi loads `AGENTS.md` and `CLAUDE.md` only from the local folder tree, so a remote project's own instructions would never reach the model. While the focus is a connected remote project, this extension loads them from the remote and adds them to the system prompt, next to the local ones:
 
-- **Discovery** follows Pi's own rule. For each directory from the project's current directory up to `/`, the first existing regular file among `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, and `CLAUDE.MD` is used (so a directory with both `AGENTS.md` and `CLAUDE.md` contributes `AGENTS.md` only), outermost directory first. Pi's git-worktree shadowing rule is not reproduced.
+- **Discovery** walks each directory from the project's current directory up to `/` using the shared groups: the first existing regular file in each of `AGENTS.override.md` / `AGENTS.md` / `AGENTS.MD`, `CLAUDE.md` / `CLAUDE.MD`, and `GEMINI.md` / `GEMINI.MD` is included, outermost directory first (groups stay in order within each directory, and `AGENTS.override.md` shadows only the `AGENTS` group). Pi's git-worktree shadowing rule is not reproduced.
 - **Limits**: 32 KB per file and 64 KB in total (the nearest directories are kept first). A file cut by a limit ends with `[truncated: N of M bytes; read the file for the rest]`. A UTF-8 byte order mark is removed.
 - **Labels**: remote files appear as `ssh://<project>/<absolute remote path>`, so the model can tell them from local files.
 - **Refresh**: the files are fetched in one round trip when you connect, focus a project, change its directory (`/remote cd`, `chdir`), or after an automatic reconnect. Before an agent run, a copy older than 5 minutes is refreshed first, waiting at most 5 seconds; if the remote does not answer, the previous copy is used.
@@ -223,8 +223,8 @@ tools on the local repository.
 | Command | Purpose |
 |---|---|
 | `/remote` / `/remote list` | List saved projects (name, ssh, cwd, state, note) and the current focus, as copyable text |
-| `/remote add NAME SSH CWD [NOTE...]` | Save a project; quote a full ssh command or pass a bare target |
-| `/remote edit NAME key=value...` | Change `ssh`, `cwd`, `note`, `guard`, `local`, or `forwards`; `key=` clears an optional field. A value runs until the next `key=`, so `note=Staging server` needs no quotes |
+| `/remote add NAME SSH CWD [NOTE...]` | Save a project (probing login and directory; refuses a missing directory); quote a full ssh command or pass a bare target |
+| `/remote edit NAME key=value...` | Change `ssh`, `cwd`, `note`, `guard`, `local`, or `forwards` (probes when `ssh`/`cwd` changes while disconnected; refuses a missing directory); `key=` clears an optional field. A value runs until the next `key=`, so `note=Staging server` needs no quotes |
 | `/remote remove NAME` | Delete a saved project (its memory file is kept) |
 | `/remote connect NAME` | Connect a project (exact name) and focus it (the agent's `connect` also accepts `focus=false`) |
 | `/remote focus NAME\|local` | Send tools to a session project or back to local; a disconnected session project is reconnected |
@@ -248,7 +248,7 @@ Project names use lowercase letters, digits, `.`, `_`, and `-` (up to 64 charact
 
 ### The `remote` tool
 
-The agent uses one tool with these actions: `list`, `add`, `edit`, `remove`, `connect`, `disconnect`, `focus`, `status`, `chdir`, `memory`, `forward`, `unforward`, `forget`, and `copy`. `connect` needs the exact project name (an unknown name returns a short list of similar saved projects) and takes `focus=false` to connect without changing the focus. Commands run through `bash` (use its `target` for another project); the former `exec` action is gone. `remove` is only for explicit user requests. Passwords and key passphrases are never accepted as arguments.
+The agent uses one tool with these actions: `list`, `add`, `edit`, `remove`, `connect`, `disconnect`, `focus`, `status`, `chdir`, `memory`, `forward`, `unforward`, `forget`, and `copy`. `add` probes login and directory (refusing a missing directory without saving), saves, and auto-connects when reachable (respecting `focus=false`). `edit` probes when `ssh` or `cwd` changes while disconnected and refuses a missing directory. `connect` needs the exact project name (an unknown name returns a short list of similar saved projects) and takes `focus=false` to connect without changing the focus. Commands run through `bash` (with optional `target` for another project, and optional `stdin_file` to stream a local file into a remote command's stdin); the former `exec` action is gone. `remove` is only for explicit user requests. Passwords and key passphrases are never accepted as arguments.
 
 ### Where is the work? Git status and copy
 
@@ -337,13 +337,11 @@ Host work
 
 Connect with `/remote ssh work`. Without `IdentityFile`, OpenSSH tries its default keys and the agent on each host, exactly as `ssh -J ...` does in a terminal.
 
-## Claude Code
+## Sibling hosts and shared core
 
-The Claude Code plugin lives in its own repository: https://github.com/arbitropy/cc-ssh-remote. It shares this extension's project list, project memory and shared logins.
+The Claude Code plugin lives in https://github.com/arbitropy/cc-ssh-remote and the Antigravity/MCP host in https://github.com/arbitropy/agy-ssh-remote. They share this extension's project catalog, project memory, and shared logins.
 
-## Shared core
-
-The code that does not depend on pi (the OpenSSH transport with shared logins, the project catalog, guards, remote exec, search, copy and git status, project memory and instructions) is the package [ssh-remote-core](https://github.com/arbitropy/ssh-remote-core), which this extension and the Claude Code plugin both use.
+The code that does not depend on Pi (the OpenSSH transport with shared logins, project catalog, session runtime, remote file/shell operations, guards, search, copy, git status, memory, instructions, and shared paths) lives in [ssh-remote-core](https://github.com/arbitropy/ssh-remote-core).
 
 ## Releases
 

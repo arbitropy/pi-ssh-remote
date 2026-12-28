@@ -57,11 +57,11 @@ Allowed types include `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `build
 
 ## The shared core
 
-- Code that does not depend on pi lives in `ssh-remote-core` (the OpenSSH transport, catalog, guards, exec, search, copy, git status, memory and instructions); this repository holds `index.ts` and the pi-only modules in `src/` (`complete`, `prompt`, `render`, `session`). Change shared behavior in ssh-remote-core, then bump the dependency here.
-- Import shared modules as `ssh-remote-core/<module>`, never by relative path. pi loads `index.ts` with jiti and the core is plain JavaScript in the package's `dist/`, so no TypeScript compile or build step is involved.
+- Code that does not depend on pi lives in `ssh-remote-core` (the OpenSSH transport, catalog, session runtime, remote file/shell operations, guards, exec, search, copy, git status, memory, instructions, and shared paths); this repository holds `index.ts` and the pi-only modules in `src/` (`complete`, `prompt`, `render`, `session`). Change shared behavior in ssh-remote-core, then bump the dependency here.
+- Import shared modules as `ssh-remote-core/<module>`, never by relative path, and never import `ssh-remote-core/mcp/*` (keep Pi free of `@modelcontextprotocol/sdk`). pi loads `index.ts` with jiti and the core is plain JavaScript in the package's `dist/`, so no TypeScript compile or build step is involved.
 - `"ssh-remote-core": "file:../ssh-remote-core"` is for local development only; a release depends on a git tag, for example `github:arbitropy/ssh-remote-core#v0.1.0`.
 - The shared tests live in ssh-remote-core. Here `npm test` loads the extension through pi's loader; the mock-ssh harness (`test/harness/mock-env.sh`) wraps the core's from `node_modules/ssh-remote-core/harness/`.
-- The Claude Code plugin is a separate repository, cc-ssh-remote.
+- Sibling hosts are separate repositories: `cc-ssh-remote` (Claude Code plugin) and `agy-ssh-remote` (Antigravity/MCP host).
 
 ## Release alignment
 

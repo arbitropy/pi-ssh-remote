@@ -7,9 +7,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, posix, relative, resolve, sep } from "node:path";
-import { createServer, type Server, type Socket } from "node:net";
+import { join, relative, resolve, sep } from "node:path";
 import { Type } from "typebox";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { BeforeAgentStartEventResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -34,61 +32,41 @@ import {
   type EditOperations,
   type FindOperations,
   type LsOperations,
-  type ReadOperations,
   type WriteOperations,
 } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_MAX_BYTES, formatSize } from "ssh-remote-core/truncate";
 import { Text, type AutocompleteItem } from "@earendil-works/pi-tui";
 
 import { quote, shellWords } from "ssh-remote-core/shell";
-import { parseSshCommand, poolKey, type ParsedSsh } from "ssh-remote-core/ssh/config";
-import { createOpenSsh, SshLoginError, type LoginRoute, type RemoteChannel, type RemoteClient } from "ssh-remote-core/ssh/openssh";
-import { describeLoginError } from "ssh-remote-core/ssh/login-errors";
-import { buildFindScript, buildGrepScript, GrepCollector, grepLimits, LineSplitter, parseFindOutput } from "ssh-remote-core/remote-search";
+import { parseSshCommand } from "ssh-remote-core/ssh/config";
+import { createOpenSsh, type LoginRoute } from "ssh-remote-core/ssh/openssh";
+import { probeMessage } from "ssh-remote-core/ssh/verify";
+import { buildFindScript, parseFindOutput } from "ssh-remote-core/remote-search";
 import {
   HOME_CWD, LOCAL_FOCUS, DEFAULT_READ_MAX_LINES, DEFAULT_READ_MAX_BYTES, DEFAULT_EXEC_MAX_LINES, DEFAULT_EXEC_MAX_BYTES,
   applyProjectFields, configuredDisplayLines, configuredOutputLimits, loadCatalog, migrateCatalogFile, parseAddArgs, parseDisplayLines,
-  parseEditArgs, parseForwardSpec, parseOutputBytes, parseOutputLines, projectNameForSsh, saveCatalog, serializeForward,
-  unknownProjectMessage, validateProjectName, type Catalog, type ForwardSpec, type ProjectFields,
+  parseEditArgs, parseOutputBytes, parseOutputLines, projectNameForSsh, saveCatalog, unknownProjectMessage, validateProjectName,
+  type Catalog, type ProjectFields,
 } from "ssh-remote-core/catalog";
+import { migrateMemories, projectMemoryPath, serverIdsForSsh } from "ssh-remote-core/memory";
 import {
-  ensureProjectMemory, formatMemoryEntries, loadProjectMemory, migrateMemories, projectMemoryPath, projectMemorySnapshot, serverIdsForSsh,
-} from "ssh-remote-core/memory";
-import {
-  buildContextScript, CONTEXT_FETCH_TIMEOUT_SECONDS, CONTEXT_MAX_AGE_MS, CONTEXT_PROMPT_TIMEOUT_MS, CONTEXT_RETRY_BACKOFF_MS, contextSummary,
-  formatSwitchContext, instructionLabel, newDelimiter, parseContextOutput, renderInstructionBlocks, sameInstructionPaths, toContextFiles,
-  type InstructionFile, type MemorySnapshot,
+  contextSummary, formatSwitchContext, instructionLabel, renderInstructionBlocks, sameInstructionPaths, SHARED_CONTEXT_GROUPS,
+  toContextFiles, type InstructionFile,
 } from "ssh-remote-core/context";
 import {
-  abortedError, DEFAULT_REMOTE_TIMEOUT_SECONDS, execRemote, execRemoteLimited, isDirectoryMode, isReconnectable, limitRemoteToolResult,
+  abortedError, DEFAULT_REMOTE_TIMEOUT_SECONDS, execRemote, execRemoteLimited, isDirectoryMode, limitRemoteToolResult,
   missingAsFalse, openAbortableExec, parseRemoteTimeout, remoteCommandLine, REMOTE_SEARCH_TIMEOUT_SECONDS,
   runExecChannel, sftpCall, sftpStat, untilAborted, withSftp, writeRemoteFileAtomic,
-  OUTPUT_FOOTER_RESERVE_BYTES,
 } from "ssh-remote-core/exec";
-import { createPool, resolveCwd, type ConnectUi, type PoolConn } from "ssh-remote-core/pool";
+import { type ConnectUi } from "ssh-remote-core/pool";
+import { createSessionRuntime, type GuardConfirmation, type SessionProject } from "ssh-remote-core/session";
+import { remoteBash, remoteGrep, remoteRead } from "ssh-remote-core/operations";
+import { configFile, knownHostsFile, memoryDir, usableDir } from "ssh-remote-core/paths";
+import { parseCopyArgs } from "ssh-remote-core/copy";
 import { focusLabel, formatProjectList, projectMemorySection, remotePrompt, renderPromptSections, type RemoteView } from "./src/prompt.ts";
 import { parseSessionState, SESSION_STATE_ENTRY_TYPE, type SessionState } from "./src/session.ts";
 import { askSecret, NON_INTERACTIVE_DIALOG_TIMEOUT_MS, previewRemoteOutput, renderRemoteControlCall, renderRemoteControlResult, withProjectPrefix } from "./src/render.ts";
-import { explainUnsafe, guardBlockedMessage, guardConfirmBody, guardDeclinedMessage, guardNoUiMessage, guardVerdict } from "ssh-remote-core/guard";
 import { remoteArgumentCompletions, suppressRemoteCompletionsBeforeSuffix } from "./src/complete.ts";
-import { buildGitScript, compareGit, formatGitBlock, gatherLocalGit, GIT_TIMEOUT_SECONDS, LOCAL_LABEL, newGitDelimiter, parseGitScriptOutput, type GitEntry, type GitResult } from "ssh-remote-core/gitstatus";
-import { parseCopyArgs, parseCopyEndpoint } from "ssh-remote-core/copy";
-import { copyFile, localSide, remoteSide, resolveSidePath, type FileSide } from "ssh-remote-core/transfer";
-
-/** A project used in this session. `key`/`parsed` identify its pooled connection while connected. */
-interface SessionProject {
-  name: string;
-  cwd: string;
-  connected: boolean;
-  key?: string;
-  parsed?: ParsedSsh;
-  /** Why the last project-instruction refresh failed; cleared by the next success. */
-  contextError?: string;
-}
-
-interface ContextEntry { files: InstructionFile[]; fetchedAt: number }
-
-interface ForwardEntry { project: string; spec: ForwardSpec; server: Server }
 
 /** Process-level state carried across reload, /new and fork, which re-create the extension. */
 interface ResumeCache {
@@ -112,11 +90,11 @@ interface PromptSectionHost {
   };
 }
 
-// Use Pi's agent dir so Windows follows USERPROFILE and PI_CODING_AGENT_DIR is honored.
-const AGENT_DIR = getAgentDir();
-const KNOWN_HOSTS_FILE = join(AGENT_DIR, "ssh-remote-known-hosts.json");
-const CONFIG_FILE = join(AGENT_DIR, "ssh-remote-config.json");
-const MEMORY_DIR = join(AGENT_DIR, "ssh-remote-memories");
+// Honor SSH_REMOTE_STATE_DIR like cc-ssh-remote and agy-ssh-remote; fall back to Pi's agent dir (which honors PI_CODING_AGENT_DIR and USERPROFILE).
+const STATE_DIR = usableDir(process.env.SSH_REMOTE_STATE_DIR) ?? getAgentDir();
+const KNOWN_HOSTS_FILE = knownHostsFile(STATE_DIR);
+const CONFIG_FILE = configFile(STATE_DIR);
+const MEMORY_DIR = memoryDir(STATE_DIR);
 const CACHE_KEY = "__piHpcCredentialCacheV1";
 const ROUTING = "Runs on the focus unless target is set.";
 const TARGET_DESCRIPTION = 'Where to run: "local" or a remote project connected in this session (default: the current focus).';
@@ -139,102 +117,32 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
 
   // Logins use the system OpenSSH client and are shared with every other session until idle; prompts go to this UI.
   const transport = createOpenSsh({ legacyKnownHostsFile: KNOWN_HOSTS_FILE });
+  const uiFor = (ctx: any): ConnectUi => ({
+    confirm: (title, message) => ctx.ui.confirm(title, message, ctx.mode !== "tui" ? { timeout: NON_INTERACTIVE_DIALOG_TIMEOUT_MS } : undefined),
+    secret: (label, placeholder) => askSecret(ctx, label, placeholder),
+  });
   const routeFor = (ctx: any): LoginRoute => ctx?.hasUI === false ? { kind: "none" } : { kind: "ui", ui: uiFor(ctx) };
-  /** A failed login as the error the user and model see; pi has no login command: connecting again asks again. */
-  const loginFailure = (error: unknown, name: string): Error =>
-    error instanceof SshLoginError ? new Error(describeLoginError(error, { project: name, idle: transport.loginIdle })) : error as Error;
   const localCwd = process.cwd();
-  const session: SessionProject[] = [];
-  const forwards = new Map<number, ForwardEntry>();
-  const reconnecting = new Map<string, Promise<PoolConn>>();
-  // Remote instruction files per (project, session cwd), when each fetch was attempted, and fetches in flight.
-  const contextCache = new Map<string, ContextEntry>();
-  const contextAttempts = new Map<string, number>();
-  const contextFetches = new Map<string, Promise<ContextEntry>>();
   let focus = LOCAL_FOCUS;
   let currentCtx: any;
   let sessionReady = false;
   let restoringSessionState = false;
   const turnBudget = { used: 0 };
 
-  const pool = createPool({
-    transport,
-    onClose: (conn) => { void handleConnectionDrop(conn); },
-  });
-
-  // ---- session state -----------------------------------------------------------------------------------
-
-  const catalog = (): Catalog => loadCatalog(CONFIG_FILE);
-  const findSession = (name: string): SessionProject | undefined => session.find((p) => p.name === name);
-  const focusedProject = (): SessionProject | undefined => focus === LOCAL_FOCUS ? undefined : findSession(focus);
-  const connectedUsing = (key: string | undefined): SessionProject[] => key ? session.filter((p) => p.connected && p.key === key) : [];
-
-  const view = (projects = catalog().projects): RemoteView => ({
-    projects,
-    session: session.map(({ name, cwd, connected }) => ({ name, cwd, connected })),
-    focus,
-    localCwd,
-  });
-
-  const describe = (rt: SessionProject, projects = catalog().projects): string =>
-    `${rt.name} (${rt.parsed?.command ?? projects[rt.name]?.ssh ?? "not saved"}, ${rt.cwd})`;
-
-  const requireConnected = (rt: SessionProject): SessionProject => {
-    if (!rt.connected) {
-      throw new Error(`Remote project ${rt.name} is not connected; reconnect with remote(action="connect", name="${rt.name}") or switch focus to local`);
-    }
-    return rt;
-  };
-
-  const sessionState = (): SessionState => ({
-    version: 2,
-    focus,
-    projects: session.map(({ name, cwd, connected }) => ({ name, cwd, connected })),
-  });
-
-  const persistSessionState = (): void => {
-    if (!sessionReady || restoringSessionState) return;
-    pi.appendEntry(SESSION_STATE_ENTRY_TYPE, sessionState());
-  };
-
-  const loadSessionState = (ctx: any): SessionState | undefined => {
-    const branch = ctx.sessionManager.getBranch();
-    for (let index = branch.length - 1; index >= 0; index--) {
-      const entry = branch[index] as any;
-      if (entry.type !== "custom" || entry.customType !== SESSION_STATE_ENTRY_TYPE) continue;
-      return parseSessionState(entry.data, catalog());
-    }
-    return undefined;
-  };
-
-  const status = (ctx: any = currentCtx) => {
-    if (!ctx) return;
-    currentCtx = ctx;
-    if (!session.length) return ctx.ui.setStatus("ssh-remote", undefined);
-    const theme = ctx.ui.theme;
-    const focused = focusedProject();
-    const head = focused
-      ? theme.fg(focused.connected ? "accent" : "warning", `${focused.connected ? "" : "○ "}${focused.name}:${focused.cwd}`)
-      : theme.fg("accent", LOCAL_FOCUS);
-    const others = session.filter((p) => p !== focused).map((p) => theme.fg(p.connected ? "accent" : "muted", `${p.connected ? "●" : "○"} ${p.name}`));
-    ctx.ui.setStatus("ssh-remote", [head, ...others].join("  "));
-  };
-
-  const transientStatus = (text: string) => {
-    if (currentCtx) currentCtx.ui.setStatus("ssh-remote", currentCtx.ui.theme.fg("warning", text));
-  };
-
   // ---- transcript notes ----------------------------------------------------------------------------------
   // State changes the agent did not make itself (user /remote commands, automatic reconnects, dropped
   // connections) are appended to the conversation so the model and the user see them. One note per burst.
+
+  const pendingNotes: string[] = [];
+  let noteTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const focusedProject = (): SessionProject | undefined => focus === LOCAL_FOCUS ? undefined : runtime.findSession(focus);
 
   const noteFocusLabel = (): string => {
     const focused = focusedProject();
     if (!focused) return LOCAL_FOCUS;
     return focused.connected ? `${focused.name} (${focused.cwd})` : `${focused.name} (not connected)`;
   };
-  const pendingNotes: string[] = [];
-  let noteTimer: ReturnType<typeof setTimeout> | undefined;
 
   const flushNotes = (): void => {
     noteTimer = undefined;
@@ -253,201 +161,125 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     noteTimer.unref?.();
   };
 
-  const uiFor = (ctx: any): ConnectUi => ({
-    confirm: (title, message) => ctx.ui.confirm(title, message, ctx.mode !== "tui" ? { timeout: NON_INTERACTIVE_DIALOG_TIMEOUT_MS } : undefined),
-    secret: (label, placeholder) => askSecret(ctx, label, placeholder),
+  // ---- UI status and session persistence -----------------------------------------------------------------
+
+  const status = (ctx: any = currentCtx) => {
+    if (!ctx) return;
+    currentCtx = ctx;
+    if (!runtime.projects.length) return ctx.ui.setStatus("ssh-remote", undefined);
+    const theme = ctx.ui.theme;
+    const focused = focusedProject();
+    const head = focused
+      ? theme.fg(focused.connected ? "accent" : "warning", `${focused.connected ? "" : "○ "}${focused.name}:${focused.cwd}`)
+      : theme.fg("accent", LOCAL_FOCUS);
+    const others = runtime.projects.filter((p) => p !== focused).map((p) => theme.fg(p.connected ? "accent" : "muted", `${p.connected ? "●" : "○"} ${p.name}`));
+    ctx.ui.setStatus("ssh-remote", [head, ...others].join("  "));
+  };
+
+  const transientStatus = (text: string) => {
+    if (currentCtx) currentCtx.ui.setStatus("ssh-remote", currentCtx.ui.theme.fg("warning", text));
+  };
+
+  const sessionState = (): SessionState => ({
+    version: 2,
+    focus,
+    projects: runtime.projects.map(({ name, cwd, connected }) => ({ name, cwd, connected })),
   });
 
-  // ---- connections -------------------------------------------------------------------------------------
-
-  const closeIfUnused = (key: string | undefined) => {
-    if (key && !connectedUsing(key).length) pool.close(key);
+  const persistSessionState = (): void => {
+    if (!sessionReady || restoringSessionState) return;
+    pi.appendEntry(SESSION_STATE_ENTRY_TYPE, sessionState());
   };
 
-  // Replaces a dead pooled connection (logging in again without prompts) and re-resolves the cwd of every
-  // connected project that uses it. Concurrent callers share one attempt per host.
-  const reconnectConn = (rt: SessionProject, stale: RemoteClient | undefined): Promise<PoolConn> => {
-    const key = rt.key!;
-    const inflight = reconnecting.get(key);
-    if (inflight) return inflight;
-    const attempt = (async () => {
-      let conn: PoolConn;
-      try { conn = await pool.reconnect(rt.parsed!, stale); }
-      catch (error) { throw loginFailure(error, rt.name); }
-      const notes: string[] = [];
-      for (const project of connectedUsing(key)) {
-        const resolved = await resolveCwd(conn.client, project.cwd);
-        project.cwd = resolved.cwd;
-        if (resolved.unavailableCwd) notes.push(`${project.name}: directory unavailable: ${resolved.unavailableCwd}; using ${resolved.cwd}`);
-      }
-      status();
-      persistSessionState();
-      for (const project of connectedUsing(key)) void loadContext(project, conn.client); // in the background; never fails
-      if (currentCtx) {
-        const names = connectedUsing(key).map((p) => p.name).join(", ");
-        currentCtx.ui.notify(notes.length ? `SSH remote reconnected (${names}); ${notes.join("; ")}` : `SSH remote reconnected automatically: ${names}`, notes.length ? "warning" : "info");
-      }
-      announce(`Connection reconnected automatically: ${connectedUsing(key).map((p) => p.name).join(", ")}${notes.length ? ` (${notes.join("; ")})` : ""}`);
-      return conn;
-    })().finally(() => reconnecting.delete(key));
-    reconnecting.set(key, attempt);
-    return attempt;
-  };
-
-  async function handleConnectionDrop(conn: PoolConn): Promise<void> {
-    const users = connectedUsing(conn.key);
-    if (!users.length) return;
-    transientStatus(`reconnecting ${users.map((p) => p.name).join(", ")}…`);
-    try { await reconnectConn(users[0]!, conn.client); }
-    catch (error) {
-      for (const project of users) {
-        project.connected = false;
-        void stopForwards(project.name);
-      }
-      // Focus stays where it is: routed tools now fail with a clear "not connected" error until the user reconnects.
-      status();
-      persistSessionState();
-      currentCtx?.ui.notify(`SSH remote automatic reconnection failed (${users.map((p) => p.name).join(", ")}): ${firstLine((error as Error).message)}`, "error");
-      announce(`Connection lost and automatic reconnection failed (${firstLine((error as Error).message)}); now disconnected: ${users.map((p) => p.name).join(", ")}`);
-    }
-  }
-
-  const withReconnect = async <T>(rt: SessionProject, operation: (client: RemoteClient) => Promise<T>, signal?: AbortSignal): Promise<T> => {
-    requireConnected(rt);
+  const confirm = async (message: string, signal?: AbortSignal): Promise<GuardConfirmation> => {
+    if (!currentCtx?.hasUI) return "unsupported";
     if (signal?.aborted) throw abortedError();
-    const first = (rt.key ? pool.get(rt.key) : undefined) ?? await untilAborted(reconnectConn(rt, undefined), signal);
-    try { return await operation(first.client); }
-    catch (error) {
-      if (signal?.aborted || !isReconnectable(error)) throw error;
-      const next = await untilAborted(reconnectConn(rt, first.client), signal);
-      return operation(next.client);
+    const split = message.indexOf("\n");
+    const title = split === -1 ? message : message.slice(0, split);
+    const body = split === -1 ? "" : message.slice(split + 1);
+    const options = {
+      ...(signal ? { signal } : {}),
+      ...(currentCtx.mode !== "tui" ? { timeout: NON_INTERACTIVE_DIALOG_TIMEOUT_MS } : {}),
+    };
+    const approved = await untilAborted(Promise.resolve(currentCtx.ui.confirm(title, body, options)), signal);
+    if (signal?.aborted) throw abortedError();
+    return approved === true ? "accept" : "decline";
+  };
+
+  const runtime = createSessionRuntime({
+    stateDir: STATE_DIR,
+    transport,
+    route: () => routeFor(currentCtx),
+    localCwd,
+    confirm,
+    relaxGuardCommand: (name) => `/remote edit ${name} guard=`,
+    contextGroups: SHARED_CONTEXT_GROUPS,
+    onStateChange: () => {
+      status();
+      persistSessionState();
+    },
+    onTransientStatus: (text) => transientStatus(text),
+    onNotify: (text, level) => currentCtx?.ui.notify(text, level),
+    onAnnounce: (text) => announce(text),
+    onReconnectFailed: () => {
+      // Focus stays where it is: routed tools fail clearly until the user reconnects.
+      status();
+      persistSessionState();
+    },
+  });
+
+  const catalog = (): Catalog => runtime.catalog();
+
+  const view = (projects = catalog().projects): RemoteView => ({
+    projects,
+    session: runtime.projects.map(({ name, cwd, connected }) => ({ name, cwd, connected })),
+    focus,
+    localCwd,
+  });
+
+  const loadSessionState = (ctx: any): SessionState | undefined => {
+    const branch = ctx.sessionManager.getBranch();
+    for (let index = branch.length - 1; index >= 0; index--) {
+      const entry = branch[index] as any;
+      if (entry.type !== "custom" || entry.customType !== SESSION_STATE_ENTRY_TYPE) continue;
+      return parseSessionState(entry.data, catalog());
     }
+    return undefined;
   };
-
-  // ---- project context: remote instruction files + project memory --------------------------------------
-
-  const contextKey = (rt: SessionProject): string => `${rt.name}\0${rt.cwd}`;
-  const cachedInstructions = (rt: SessionProject): InstructionFile[] => contextCache.get(contextKey(rt))?.files ?? [];
-  const dropContext = (name: string): void => {
-    for (const key of [...contextCache.keys()]) if (key.startsWith(`${name}\0`)) contextCache.delete(key);
-  };
-
-  // One round trip: a POSIX sh script prints every applicable AGENTS.md/CLAUDE.md. Concurrent callers for the
-  // same (project, cwd) share one fetch. A failure rejects and leaves the previous cache entry in place.
-  const refreshContext = (rt: SessionProject, client: RemoteClient, timeoutSeconds = CONTEXT_FETCH_TIMEOUT_SECONDS): Promise<ContextEntry> => {
-    const key = contextKey(rt);
-    const inflight = contextFetches.get(key);
-    if (inflight) return inflight;
-    const fetch = (async () => {
-      contextAttempts.set(key, Date.now());
-      const delimiter = newDelimiter();
-      // execRemote has no timer until the channel opens; the deadline also covers a remote that never answers.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const output = await Promise.race([
-        execRemote(client, buildContextScript(rt.cwd, delimiter), false, timeoutSeconds),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`remote did not answer within ${timeoutSeconds + 2} seconds`)), (timeoutSeconds + 2) * 1000); }),
-      ]).finally(() => clearTimeout(timer));
-      const entry = { files: parseContextOutput(output, delimiter), fetchedAt: Date.now() };
-      contextCache.set(key, entry);
-      return entry;
-    })().finally(() => contextFetches.delete(key));
-    contextFetches.set(key, fetch);
-    return fetch;
-  };
-
-  /** Refreshes the project's instruction files; never throws. A failure is kept in `rt.contextError` and the stale cache stays. */
-  const loadContext = async (rt: SessionProject, client?: RemoteClient): Promise<void> => {
-    try {
-      if (client) await refreshContext(rt, client);
-      else await withReconnect(rt, (live) => refreshContext(rt, live));
-      rt.contextError = undefined;
-    } catch (error) {
-      rt.contextError = firstLine((error as Error).message);
-    }
-  };
-
-  // Used by before_agent_start: refreshes a context older than five minutes, but waits at most five seconds,
-  // never reconnects, never prompts, and keeps the stale cache on any failure. A fetch that is still running
-  // (a hung remote) is not waited on again.
-  const ensureFreshContext = async (rt: SessionProject): Promise<InstructionFile[]> => {
-    const key = contextKey(rt);
-    const entry = contextCache.get(key);
-    const client = rt.key ? pool.get(rt.key)?.client : undefined;
-    const now = Date.now();
-    const due = !entry || now - entry.fetchedAt > CONTEXT_MAX_AGE_MS;
-    if (due && client && !contextFetches.has(key) && now - (contextAttempts.get(key) ?? 0) > CONTEXT_RETRY_BACKOFF_MS) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          refreshContext(rt, client, CONTEXT_PROMPT_TIMEOUT_MS / 1000).then(
-            () => { rt.contextError = undefined; },
-            (error) => { rt.contextError = firstLine((error as Error).message); },
-          ),
-          new Promise<void>((resolve) => { timer = setTimeout(resolve, CONTEXT_PROMPT_TIMEOUT_MS); }),
-        ]);
-      } catch { /* keep the stale cache */ }
-      finally { clearTimeout(timer); }
-    }
-    return cachedInstructions(rt);
-  };
-
-  const memorySnapshot = (name: string, ssh?: string): MemorySnapshot => {
-    try { ensureProjectMemory(MEMORY_DIR, name, ssh); }
-    catch { /* the snapshot still names the path; the model can create the file */ }
-    return projectMemorySnapshot(MEMORY_DIR, name);
-  };
-
-  /** Text appended to a connect/focus tool result: the project's instructions and memory, visible in the transcript. */
-  const switchContextText = (rt: SessionProject): string =>
-    formatSwitchContext(rt.name, cachedInstructions(rt), memorySnapshot(rt.name, catalog().projects[rt.name]?.ssh), { fetchError: rt.contextError });
 
   /** One-line summary for the /remote connect and /remote focus commands. */
   const contextNotice = (rt: SessionProject): { text: string; level: "info" | "warning" } => {
-    const memory = memorySnapshot(rt.name, catalog().projects[rt.name]?.ssh);
+    const memory = runtime.memorySnapshot(rt.name, catalog().projects[rt.name]?.ssh);
     if (rt.contextError) return { text: `Could not load project instructions for ${rt.name}: ${rt.contextError}`, level: "warning" };
-    return { text: memory.error ? `${contextSummary(rt.name, cachedInstructions(rt), 0)} (memory file is invalid: ${memory.error})` : contextSummary(rt.name, cachedInstructions(rt), memory.entries.length), level: memory.error ? "warning" : "info" };
+    return {
+      text: memory.error
+        ? `${contextSummary(rt.name, runtime.cachedInstructions(rt), 0)} (memory file is invalid: ${memory.error})`
+        : contextSummary(rt.name, runtime.cachedInstructions(rt), memory.entries.length),
+      level: memory.error ? "warning" : "info",
+    };
   };
 
   /** Connects (or re-connects) a catalog project, adds it to the session, and by default focuses it. */
-  const connectProject = async (name: string, ctx: any, options: { focus?: boolean } = {}): Promise<SessionProject> => {
+  const connectProject = async (name: string, ctx: any, options: { focus?: boolean; signal?: AbortSignal } = {}): Promise<SessionProject> => {
     currentCtx = ctx;
-    const projects = catalog();
-    const project = projects.projects[name];
-    if (!project) throw new Error(unknownProjectMessage(projects, name));
-    const parsed = parseSshCommand(project.ssh);
-    const key = poolKey(parsed);
-    let rt = findSession(name);
-    if (rt?.connected && rt.key === key && pool.get(key)) {
-      if (options.focus !== false) {
-        focus = name;
-        status(ctx);
-        persistSessionState();
-        ctx.ui.notify(`SSH remote ${name} is already connected; focus set to it`, "info");
-        await loadContext(rt);
-      }
-      return rt;
-    }
-    transientStatus(`connecting ${name}…`);
-    let resolved: { cwd: string; unavailableCwd?: string };
+    let outcome;
     try {
-      const conn = await pool.acquire(parsed, routeFor(ctx));
-      resolved = await resolveCwd(conn.client, rt?.cwd ?? project.cwd);
+      outcome = await runtime.connectNow(name, options.signal, undefined, routeFor(ctx));
     } catch (error) {
-      if (!connectedUsing(key).length) pool.close(key);
       status(ctx);
-      throw loginFailure(error, name);
+      throw error;
     }
-    const previousKey = rt?.connected ? rt.key : undefined;
-    if (rt) Object.assign(rt, { cwd: resolved.cwd, connected: true, key, parsed });
-    else session.push(rt = { name, cwd: resolved.cwd, connected: true, key, parsed });
-    if (previousKey && previousKey !== key) closeIfUnused(previousKey);
+    const { rt, already, unavailableCwd } = outcome;
     if (options.focus !== false) focus = name;
     status(ctx);
     persistSessionState();
-    ctx.ui.notify(resolved.unavailableCwd
-      ? `SSH remote directory unavailable: ${resolved.unavailableCwd}; connected ${name} in default directory ${resolved.cwd}`
-      : `SSH remote connected: ${describe(rt, projects.projects)}`, resolved.unavailableCwd ? "warning" : "info");
-    await loadContext(rt);
+    if (already) {
+      if (options.focus !== false) ctx.ui.notify(`SSH remote ${name} is already connected; focus set to it`, "info");
+    } else {
+      ctx.ui.notify(unavailableCwd
+        ? `SSH remote directory unavailable: ${unavailableCwd}; connected ${name} in default directory ${rt.cwd}`
+        : `SSH remote connected: ${runtime.describe(rt)}`, unavailableCwd ? "warning" : "info");
+    }
     return rt;
   };
 
@@ -463,7 +295,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
       setFocus(LOCAL_FOCUS, ctx);
       return undefined;
     }
-    const rt = findSession(name);
+    const rt = runtime.findSession(name);
     if (!rt) {
       const projects = catalog();
       throw new Error(projects.projects[name]
@@ -473,40 +305,34 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     if (!rt.connected) await connectProject(name, ctx);
     else {
       setFocus(name, ctx);
-      await loadContext(rt);
+      await runtime.loadContext(rt);
     }
     return rt;
   };
 
   const disconnectProject = async (name: string, ctx: any, endLogin = false): Promise<void> => {
-    const rt = findSession(name);
-    const parsed = rt?.parsed ?? (() => { try { return parseSshCommand(catalog().projects[name]?.ssh ?? ""); } catch { return undefined; } })();
-    if (!rt && !(endLogin && parsed)) throw new Error(`Project "${name}" is not in this session`);
-    if (rt) {
-      rt.connected = false;
-      dropContext(name);
-      await stopForwards(name);
-      closeIfUnused(rt.key);
-      if (focus === name) focus = LOCAL_FOCUS;
+    currentCtx = ctx;
+    const prevFocus = focus;
+    if (focus === name) focus = LOCAL_FOCUS;
+    try {
+      await runtime.disconnect(name, endLogin);
+    } catch (error) {
+      focus = prevFocus;
+      throw error;
     }
-    if (endLogin && parsed) await transport.logout(parsed);
     status(ctx);
     persistSessionState();
-    ctx.ui.notify(endLogin ? `SSH remote ${name} disconnected and its shared login ended` : `SSH remote ${name} disconnected (its shared login stays up for other sessions until idle)`, "info");
+    ctx.ui.notify(endLogin
+      ? `SSH remote ${name} disconnected and its shared login ended`
+      : `SSH remote ${name} disconnected (its shared login stays up for other sessions until idle)`, "info");
   };
 
   const removeProject = async (name: string, ctx: any): Promise<void> => {
+    currentCtx = ctx;
     const projects = catalog();
     if (!projects.projects[name]) throw new Error(unknownProjectMessage(projects, name));
-    const rt = findSession(name);
-    if (rt) {
-      rt.connected = false;
-      dropContext(name);
-      await stopForwards(name);
-      closeIfUnused(rt.key);
-      session.splice(session.indexOf(rt), 1);
-      if (focus === name) focus = LOCAL_FOCUS;
-    }
+    if (focus === name) focus = LOCAL_FOCUS;
+    await runtime.remove(name);
     delete projects.projects[name];
     saveCatalog(CONFIG_FILE, projects);
     status(ctx);
@@ -514,13 +340,10 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
   };
 
   const changeCwd = async (rt: SessionProject, requested: string, ctx: any): Promise<string> => {
-    const target = requested.trim() || HOME_CWD;
-    const targetCommand = target === HOME_CWD ? "cd -- ~" : `cd -- ${quote(target)}`;
-    const resolved = (await withReconnect(rt, (client) => execRemote(client, `cd -- ${quote(rt.cwd)} && ${targetCommand} && pwd -P`))).toString().trim();
-    rt.cwd = resolved;
+    currentCtx = ctx;
+    const resolved = await runtime.chdir(rt, requested);
     status(ctx);
     persistSessionState();
-    await loadContext(rt);
     return resolved;
   };
 
@@ -533,60 +356,6 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     } catch {
       return undefined;
     }
-  };
-
-  // ---- port forwards -----------------------------------------------------------------------------------
-
-  const forwardsOf = (name: string): string[] => [...forwards.values()].filter((f) => f.project === name).map((f) => serializeForward(f.spec));
-
-  const startForward = async (rt: SessionProject, spec: ForwardSpec): Promise<void> => {
-    const existing = forwards.get(spec.localPort);
-    if (existing) {
-      if (existing.project === rt.name) return;
-      throw new Error(`Local port ${spec.localPort} is already forwarded for project ${existing.project}`);
-    }
-    const server = createServer((socket: Socket) => {
-      void withReconnect(rt, (client) => new Promise<RemoteChannel>((resolve, reject) =>
-        client.forwardOut("127.0.0.1", 0, spec.remoteHost, spec.remotePort, (error, stream) =>
-          error ? reject(error) : resolve(stream)))).then((stream) => {
-            socket.on("error", () => stream.close());
-            stream.on("error", () => socket.destroy());
-            socket.pipe(stream).pipe(socket);
-          }, () => socket.destroy());
-    });
-    await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error) => { server.close(); reject(error); };
-      server.once("error", onError);
-      server.listen(spec.localPort, "127.0.0.1", () => {
-        server.off("error", onError);
-        server.on("error", () => {});
-        resolve();
-      });
-    });
-    forwards.set(spec.localPort, { project: rt.name, spec, server });
-  };
-
-  /** Stops one project's forwards, or all of them when no name is given. */
-  const stopForwards = async (name?: string): Promise<void> => {
-    const stopped = [...forwards.entries()].filter(([, f]) => name === undefined || f.project === name);
-    for (const [port] of stopped) forwards.delete(port);
-    await Promise.all(stopped.map(([, f]) => new Promise<void>((resolve) => f.server.close(() => resolve()))));
-  };
-
-  // Starts forwards one by one: a local port that is already taken must not abort the rest.
-  const startForwards = async (rt: SessionProject, values: string[], ctx = currentCtx): Promise<string[]> => {
-    const running: string[] = [];
-    const failures: string[] = [];
-    for (const serialized of values) {
-      try {
-        await startForward(rt, parseForwardSpec(serialized));
-        running.push(serialized);
-      } catch (error) {
-        failures.push(`${serialized} (${(error as Error).message})`);
-      }
-    }
-    if (failures.length && ctx) ctx.ui.notify(`SSH remote forward(s) not started for ${rt.name}: ${failures.join("; ")}`, "warning");
-    return running;
   };
 
   // ---- remote file and shell operations ----------------------------------------------------------------
@@ -605,12 +374,6 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
   const toRemote = (rt: SessionProject, path: string): string => IS_WINDOWS ? mapLocalPath(rt, path) : path;
   const toolCwd = (rt: SessionProject): string => IS_WINDOWS ? localCwd : rt.cwd;
 
-  const remotePath = (rt: SessionProject, path: string): string => {
-    const normalized = path.replace(/^@/, "");
-    if (normalized.startsWith("/")) return toRemote(rt, normalized);
-    return posix.join(rt.cwd, normalized);
-  };
-
   // Object.create keeps Pi's lazy context getters and non-enumerable members that a spread would drop.
   const remoteToolContext = <T extends { cwd: string }>(ctx: T, rt: SessionProject): T =>
     ctx && Object.create(ctx, { cwd: { value: toolCwd(rt), enumerable: true } });
@@ -623,73 +386,37 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
   const limitResult = (result: any, kind: "read" | "exec" | "search", startLine = 1, requestedMaxLines?: number) =>
     limitRemoteToolResult(result, kind, configuredOutputLimits(catalog()), turnBudget, startLine, requestedMaxLines);
 
-  const detectRemoteMimeType = async (rt: SessionProject, path: string): Promise<string | undefined> => {
-    try {
-      return (await withReconnect(rt, (client) => execRemote(client, `file --mime-type -b -- ${quote(remotePath(rt, path))}`))).toString().trim() || undefined;
-    } catch { return undefined; }
-  };
-
-  const isTextMimeType = (mime: string): boolean =>
-    mime.startsWith("text/") || /\/(?:json|ld\+json|xml|javascript|x-sh|x-shellscript|x-empty)$/.test(mime);
-
-  const IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
-
-  const remoteReadOps = (rt: SessionProject): ReadOperations => ({
-    readFile: (path) => withReconnect(rt, (client) => withSftp(client, (sftp) =>
-      new Promise<Buffer>((resolve, reject) => sftp.readFile(toRemote(rt, path), (error, data) => error ? reject(error) : resolve(data))))),
-    access: (path) => withReconnect(rt, (client) => withSftp(client, (sftp) =>
-      new Promise<void>((resolve, reject) => sftp.stat(toRemote(rt, path), (error) => error ? reject(error) : resolve())))),
-    detectImageMimeType: async (path) => {
-      const mime = await detectRemoteMimeType(rt, path);
-      return mime && IMAGE_MIME_TYPES.includes(mime) ? mime : null;
-    },
-  });
-
-  const executeRemoteRead = async (rt: SessionProject, id: string, params: any, signal: AbortSignal | undefined, update: any, ctx: any) => {
-    if (signal?.aborted) throw new Error("aborted");
-    const path = remotePath(rt, params.path);
-    await withReconnect(rt, (client) => withSftp(client, (sftp) =>
-      new Promise<void>((resolve, reject) => sftp.stat(path, (error) => error ? reject(error) : resolve()))));
-    const mime = await detectRemoteMimeType(rt, path);
-    if (mime && IMAGE_MIME_TYPES.includes(mime)) {
-      const result = await withContext(createReadTool(toolCwd(rt), { operations: remoteReadOps(rt) })).execute(id, params, signal, update, remoteToolContext(ctx, rt));
-      return limitResult(result, "read", params.offset ?? 1);
-    }
-    if (mime && !isTextMimeType(mime)) throw new Error(`Refusing to read remote binary file as text (${mime}): ${params.path}`);
-
-    const limits = configuredOutputLimits(catalog());
-    const startLine = Math.max(1, Math.floor(Number(params.offset ?? 1)));
-    const requestedLines = Math.max(1, Math.floor(Number(params.limit ?? limits.readMaxLines)));
-    const linesToFetch = Math.min(requestedLines, limits.readMaxLines) + 1;
-    const endLine = startLine + linesToFetch - 1;
-    const transferBytes = Math.min(DEFAULT_MAX_BYTES, limits.readMaxBytes + OUTPUT_FOOTER_RESERVE_BYTES + 4096);
-    const command = `sed -n '${startLine},${endLine}p' ${quote(path)} | head -c ${transferBytes}`;
-    const output = await withReconnect(rt, (client) => execRemote(client, command, false, DEFAULT_REMOTE_TIMEOUT_SECONDS));
-    if (signal?.aborted) throw new Error("aborted");
-    if (!output.length && startLine > 1) throw new Error(`Offset ${startLine} is beyond end of remote file`);
-    const result = {
-      content: [{ type: "text", text: output.toString("utf8") }],
-      details: { remoteRange: { path, startLine, requestedLines: Math.min(requestedLines, limits.readMaxLines) } },
-    };
-    return limitResult(result, "read", startLine, Math.min(requestedLines, limits.readMaxLines));
+  const executeRemoteRead = async (rt: SessionProject, params: any, signal: AbortSignal | undefined) => {
+    const offset = params.offset === undefined ? undefined : Math.max(1, Math.floor(Number(params.offset)));
+    const limit = params.limit === undefined ? undefined : Math.max(1, Math.floor(Number(params.limit)));
+    const result = await remoteRead(runtime, rt, {
+      filePath: toRemote(rt, params.path),
+      offset,
+      limit,
+      numbered: false,
+      turnBudget,
+    }, signal);
+    return { content: result.content, details: {} };
   };
 
   const remoteWriteOps = (rt: SessionProject): WriteOperations => ({
-    writeFile: (path, content) => withReconnect(rt, (client) => withSftp(client, (sftp) => writeRemoteFileAtomic(client, sftp, toRemote(rt, path), content))),
-    mkdir: async (path) => { await withReconnect(rt, (client) => execRemote(client, `mkdir -p -- ${quote(toRemote(rt, path))}`)); },
+    writeFile: (path, content) => runtime.withReconnect(rt, (client) => withSftp(client, (sftp) => writeRemoteFileAtomic(client, sftp, toRemote(rt, path), content))),
+    mkdir: async (path) => { await runtime.withReconnect(rt, (client) => execRemote(client, `mkdir -p -- ${quote(toRemote(rt, path))}`)); },
   });
 
-  const remoteEditOps = (rt: SessionProject): EditOperations => {
-    const read = remoteReadOps(rt);
-    const write = remoteWriteOps(rt);
-    return { readFile: read.readFile, access: read.access, writeFile: write.writeFile };
-  };
+  const remoteEditOps = (rt: SessionProject): EditOperations => ({
+    readFile: (path) => runtime.withReconnect(rt, (client) => withSftp(client, (sftp) =>
+      new Promise<Buffer>((resolve, reject) => sftp.readFile(toRemote(rt, path), (error, data) => error ? reject(error) : resolve(data))))),
+    access: (path) => runtime.withReconnect(rt, (client) => withSftp(client, (sftp) =>
+      new Promise<void>((resolve, reject) => sftp.stat(toRemote(rt, path), (error) => error ? reject(error) : resolve())))),
+    writeFile: (path, content) => runtime.withReconnect(rt, (client) => withSftp(client, (sftp) => writeRemoteFileAtomic(client, sftp, toRemote(rt, path), content))),
+  });
 
   type BashExecOptions = Parameters<BashOperations["exec"]>[2];
   const execOnProject = async (rt: SessionProject, command: string, remoteCwd: string, { onData, signal, timeout }: BashExecOptions) => {
     const timeoutSeconds = parseRemoteTimeout(timeout ?? DEFAULT_REMOTE_TIMEOUT_SECONDS);
     const full = remoteCommandLine(command, timeoutSeconds, remoteCwd, { mergeStderr: true }); // onData gets both streams
-    const stream = await withReconnect(rt, (client) => openAbortableExec(client, full, signal), signal);
+    const stream = await runtime.withReconnect(rt, (client) => openAbortableExec(client, full, signal), signal);
     const { code, timedOut } = await runExecChannel(stream, timeoutSeconds, onData, onData, signal);
     if (timedOut || code === 124 || code === 137) throw new Error(`timeout:${timeoutSeconds}`);
     return { exitCode: code };
@@ -707,7 +434,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
   // One SFTP session per ls call. readdir remembers each entry's type, so the built-in's per-entry stat
   // is answered from memory; symlinks are not remembered because the built-in follows them with stat.
   const executeRemoteLs = async (rt: SessionProject, id: string, params: any, signal: AbortSignal | undefined, update: any, ctx: any) => {
-    const result = await withReconnect(rt, (client) => withSftp(client, async (sftp) => {
+    const result = await runtime.withReconnect(rt, (client) => withSftp(client, async (sftp) => {
       const isDirectoryByPath = new Map<string, boolean>();
       const operations: LsOperations = {
         exists: (path) => sftpStat(sftp, toRemote(rt, path)).then(() => true, missingAsFalse),
@@ -737,7 +464,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
   const captureRemoteScript = async (rt: SessionProject, script: string, cwd: string, signal?: AbortSignal): Promise<string> => {
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
-    const { code, timedOut } = await withReconnect(rt, async (client) => {
+    const { code, timedOut } = await runtime.withReconnect(rt, async (client) => {
       stdout.length = 0;
       stderr.length = 0;
       const stream = await openAbortableExec(client, remoteCommandLine(script, REMOTE_SEARCH_TIMEOUT_SECONDS, cwd), signal);
@@ -751,7 +478,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
 
   const executeRemoteFind = async (rt: SessionProject, id: string, params: any, signal: AbortSignal | undefined, update: any, ctx: any) => {
     const operations: FindOperations = {
-      exists: (path) => withReconnect(rt, (client) => withSftp(client, (sftp) => sftpStat(sftp, toRemote(rt, path))), signal).then(() => true, missingAsFalse),
+      exists: (path) => runtime.withReconnect(rt, (client) => withSftp(client, (sftp) => sftpStat(sftp, toRemote(rt, path))), signal).then(() => true, missingAsFalse),
       glob: async (pattern, cwd, { limit }) => {
         const dir = toRemote(rt, cwd);
         return parseFindOutput(await captureRemoteScript(rt, buildFindScript(pattern, dir, limit), dir, signal), dir);
@@ -761,90 +488,27 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     return limitResult(result, "search");
   };
 
-  // The built-in grep cannot be redirected through its operations, so this reproduces its output format
-  // from a remote ripgrep (or GNU grep when rg is missing) streamed over one exec channel. The remote
-  // process is stopped as soon as the match limit and its trailing context are satisfied.
   const executeRemoteGrep = async (rt: SessionProject, params: any, signal: AbortSignal | undefined) => {
-    if (signal?.aborted) throw abortedError();
-    const searchPath = remotePath(rt, params.path || ".");
-    let isDirectory: boolean;
-    try {
-      isDirectory = isDirectoryMode((await withReconnect(rt, (client) => withSftp(client, (sftp) => sftpStat(sftp, searchPath)), signal)).mode);
-    } catch (error) {
-      if ((error as any)?.code === 2) throw new Error(`Path not found: ${searchPath}`);
-      throw error;
-    }
-    const { limit, context } = grepLimits(params);
-    const script = buildGrepScript(params, isDirectory ? "." : posix.basename(searchPath));
-    const cwd = isDirectory ? searchPath : posix.dirname(searchPath);
-
-    let collector!: GrepCollector;
-    let stderr = "";
-    let stoppedEarly = false;
-    const { code, timedOut } = await withReconnect(rt, async (client) => {
-      collector = new GrepCollector(limit, context, isDirectory);
-      stderr = "";
-      stoppedEarly = false;
-      const splitter = new LineSplitter();
-      const early = new AbortController();
-      const stop = signal ? AbortSignal.any([signal, early.signal]) : early.signal;
-      const feed = (lines: string[]) => {
-        for (const line of lines) {
-          if (collector.addLine(line)) { stoppedEarly = true; early.abort(); return; }
-        }
-      };
-      const stream = await openAbortableExec(client, remoteCommandLine(script, REMOTE_SEARCH_TIMEOUT_SECONDS, cwd), stop);
-      try {
-        const result = await runExecChannel(stream, REMOTE_SEARCH_TIMEOUT_SECONDS, (chunk) => { if (!stoppedEarly) feed(splitter.push(chunk)); },
-          (chunk) => { if (stderr.length < 16384) stderr += chunk.toString(); }, stop);
-        feed(splitter.flush());
-        return result;
-      } catch (error) {
-        if (stoppedEarly && !signal?.aborted) return { code: 0, timedOut: false };
-        throw error;
-      }
+    const result = await remoteGrep(runtime, rt, {
+      pattern: params.pattern,
+      path: params.path ? toRemote(rt, params.path) : undefined,
+      glob: params.glob,
+      ignoreCase: params.ignoreCase,
+      literal: params.literal,
+      context: params.context,
+      limit: params.limit,
+      turnBudget,
     }, signal);
-    if (timedOut || code === 124 || code === 137) throw new Error(`Remote search timed out after ${REMOTE_SEARCH_TIMEOUT_SECONDS} seconds`);
-    // rg and grep exit 1 for "no matches" and 2 for partial errors (for example unreadable directories).
-    if (code !== 0 && code !== 1 && !(code === 2 && collector.matchCount > 0)) throw new Error(stderr.trim() || `Remote search exited with code ${code}`);
-    const { text, details } = collector.finish();
-    return limitResult({ content: [{ type: "text", text }], details }, "search");
-  };
-
-  // ---- guards ------------------------------------------------------------------------------------------
-  // Best-effort safety net against agent mistakes, not a security boundary (see src/guard.ts). Applies only to
-  // model tool calls that resolve to a remote project with a guard; the user's own `!` and /remote exec never pass here.
-
-  let guardQueue: Promise<unknown> = Promise.resolve(); // one dialog at a time when the model issues parallel calls
-
-  const enforceGuard = async (tool: string, rt: SessionProject, params: any, signal: AbortSignal | undefined, ctx: any): Promise<void> => {
-    const guard = catalog().projects[rt.name]?.guard;
-    const command = typeof params?.command === "string" ? params.command : undefined;
-    const verdict = guardVerdict(guard, tool, command);
-    if (verdict === "allow") return;
-    if (verdict === "block") throw new Error(guardBlockedMessage(rt.name, tool));
-    if (signal?.aborted) throw abortedError();
-    const unsafe = guard === "readonly" && tool === "bash" ? explainUnsafe(command ?? "") : undefined;
-    if (!ctx?.hasUI) throw new Error(guardNoUiMessage(rt.name, guard!, tool, unsafe));
-    const ask = async (): Promise<boolean> => {
-      if (signal?.aborted) throw abortedError();
-      const options = { ...(signal ? { signal } : {}), ...(ctx.mode !== "tui" ? { timeout: NON_INTERACTIVE_DIALOG_TIMEOUT_MS } : {}) };
-      const approved = await untilAborted(Promise.resolve(ctx.ui.confirm(`${rt.name} (guard: ${guard})`, guardConfirmBody(tool, params, unsafe), options)), signal);
-      if (signal?.aborted) throw abortedError();
-      return approved === true;
-    };
-    const turn = guardQueue.then(ask, ask);
-    guardQueue = turn.then(() => undefined, () => undefined);
-    if (!(await untilAborted(turn, signal))) throw new Error(guardDeclinedMessage(rt.name, guard!, tool));
+    return { content: result.content, details: {} };
   };
 
   // ---- tool routing ------------------------------------------------------------------------------------
 
   // A project's memory file is always read and edited locally, whichever project a call is routed to.
   const targetsLocalProjectMemory = (path: unknown): boolean => {
-    if (typeof path !== "string" || !session.length) return false;
+    if (typeof path !== "string" || !runtime.projects.length) return false;
     const resolved = resolve(path.replace(/^@/, ""));
-    return session.some((p) => resolved === projectMemoryPath(MEMORY_DIR, p.name));
+    return runtime.projects.some((p) => resolved === projectMemoryPath(MEMORY_DIR, p.name));
   };
 
   const notConnectedMessage = (name: string): string =>
@@ -861,13 +525,13 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
       if (focus === LOCAL_FOCUS || targetsLocalProjectMemory(path)) return undefined;
       const rt = focusedProject();
       if (!rt) throw new Error(`Remote project ${focus} is not connected; reconnect with remote(action="connect", name="${focus}") or switch focus to local`);
-      return requireConnected(rt);
+      return runtime.requireConnected(rt);
     }
     if (name === LOCAL_FOCUS) return undefined;
-    const rt = findSession(name);
+    const rt = runtime.findSession(name);
     if (!rt?.connected) {
       if (rt || catalog().projects[name]) throw new Error(notConnectedMessage(name));
-      const connected = session.filter((p) => p.connected).map((p) => p.name);
+      const connected = runtime.projects.filter((p) => p.connected).map((p) => p.name);
       throw new Error(`Unknown target "${name}". Use "local"${connected.length ? ` or a connected project: ${connected.join(", ")}` : ""}.`);
     }
     return targetsLocalProjectMemory(path) ? undefined : rt;
@@ -898,12 +562,16 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     description: string;
     promptGuidelines?: string[];
     defaultActive?: false;
+    extraParams?: Record<string, any>;
+    /** Set when the remote handler checks/enforces the guard itself (e.g., bash with stdin_file). */
+    selfGuarded?: (rt: SessionProject, params: any) => boolean;
+    prepareLocal?: (params: any) => any;
     remote: (rt: SessionProject, id: string, params: any, signal: AbortSignal | undefined, update: any, ctx: any) => Promise<any>;
   }
 
   // Registers a built-in tool with the optional `target` parameter, a call header that names the project it
   // runs on, and routing to the target (or the focus) over its pooled connection.
-  const registerRoutedTool = ({ local, definition, description, promptGuidelines, defaultActive, remote }: RoutedTool): void => {
+  const registerRoutedTool = ({ local, definition, description, promptGuidelines, defaultActive, extraParams, selfGuarded, prepareLocal, remote }: RoutedTool): void => {
     const builtIn = local();
     pi.registerTool({
       ...builtIn,
@@ -911,16 +579,20 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
       ...(promptGuidelines ? { promptGuidelines } : {}),
       // Like the built-in, active only when enabled (defaultTools / --tools), not on registration.
       ...(defaultActive === false ? { defaultActive } : {}),
-      parameters: Type.Object({ ...(builtIn.parameters as any).properties, target: targetSchema }),
+      parameters: Type.Object({ ...(builtIn.parameters as any).properties, ...extraParams, target: targetSchema }),
       renderShell: definition.renderShell,
       renderCall: definition.renderCall && withProjectPrefix(definition.renderCall, callLabel),
       renderResult: definition.renderResult,
       execute: async (id: string, params: any, signal: AbortSignal | undefined, update: any, ctx: any) => {
+        currentCtx = ctx;
         const { target, ...rest } = params ?? {};
         const rt = resolveTarget(target, rest.path);
         recordRoute(id, rt);
-        if (rt) await enforceGuard(builtIn.name, rt, rest, signal, ctx);
-        return rt ? remote(rt, id, rest, signal, update, ctx) : local().execute(id, rest, signal, update, ctx);
+        if (rt && !selfGuarded?.(rt, rest)) {
+          await runtime.enforceGuard(builtIn.name as "write" | "edit" | "bash", rt, rest, signal);
+        }
+        if (rt) return remote(rt, id, rest, signal, update, ctx);
+        return local().execute(id, prepareLocal ? prepareLocal(rest) : rest, signal, update, ctx);
       },
     } as any);
   };
@@ -937,7 +609,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     definition: createReadToolDefinition(localCwd),
     description: `Read file contents. Remote text reads fetch only the requested range and return at most ${DEFAULT_READ_MAX_LINES} lines or ${formatSize(DEFAULT_READ_MAX_BYTES)} by default; use offset/limit to continue. ${ROUTING}`,
     promptGuidelines: ["Use read with offset/limit for remote code and logs; inspect large files in focused chunks instead of reading them wholesale."],
-    remote: executeRemoteRead,
+    remote: (rt, _id, params, signal) => executeRemoteRead(rt, params, signal),
   });
   registerRoutedTool({
     local: () => localWrite,
@@ -979,27 +651,50 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     definition: createBashToolDefinition(localCwd),
     description: `Execute a shell command. Remote model-facing output returns at most the last ${DEFAULT_EXEC_MAX_LINES} lines or ${formatSize(DEFAULT_EXEC_MAX_BYTES)} by default; complete oversized output is saved locally. ${ROUTING}`,
     promptGuidelines: ["When using bash for remote logs and broad searches, use bounded commands such as tail, sed, or rg with limits instead of cat or unbounded find output."],
-    remote: async (rt, id, params, signal, update, ctx) =>
-      limitResult(await withContext(createBashTool(toolCwd(rt), { operations: remoteBashOps(rt) })).execute(id, params, signal, update, remoteToolContext(ctx, rt)), "exec"),
+    extraParams: {
+      stdin_file: Type.Optional(Type.String({ description: "Remote only: local file streamed to the command's stdin" })),
+    },
+    selfGuarded: (_rt, params) => typeof params?.stdin_file === "string" && params.stdin_file.trim().length > 0,
+    prepareLocal: ({ stdin_file, ...rest }) => {
+      if (typeof stdin_file === "string" && stdin_file.trim()) throw new Error("stdin_file is only supported for remote bash calls");
+      return rest;
+    },
+    remote: async (rt, id, params, signal, update, ctx) => {
+      const { stdin_file, ...rest } = params ?? {};
+      if (typeof stdin_file === "string" && stdin_file.trim()) {
+        const timeoutMs = parseRemoteTimeout(rest.timeout ?? DEFAULT_REMOTE_TIMEOUT_SECONDS) * 1000;
+        const result = await remoteBash(runtime, rt, {
+          command: rest.command,
+          timeoutMs,
+          stdinFile: stdin_file,
+          guarded: true,
+        }, signal);
+        if (result.isError) {
+          throw new Error(result.content.find((item) => item.type === "text")?.text ?? "Remote command failed");
+        }
+        return limitResult({ content: result.content, details: {} }, "exec");
+      }
+      return limitResult(await withContext(createBashTool(toolCwd(rt), { operations: remoteBashOps(rt) })).execute(id, rest, signal, update, remoteToolContext(ctx, rt)), "exec");
+    },
   });
 
   // ---- the remote tool and /remote command -------------------------------------------------------------
 
   const statusText = (): string => {
     const projects = catalog().projects;
-    const lines = [`Focus: ${focus === LOCAL_FOCUS ? `local (${localCwd})` : describe(focusedProject() ?? { name: focus, cwd: "?", connected: false }, projects)}`];
-    if (!session.length) lines.push("No remote projects in this session.");
-    for (const rt of session) {
-      const ports = forwardsOf(rt.name);
-      lines.push(`- ${describe(rt, projects)}: ${rt.connected ? "connected" : "disconnected"}${ports.length ? `; forwards: ${ports.join(", ")}` : ""}${projects[rt.name]?.guard ? `; guard: ${projects[rt.name]!.guard}` : ""}`);
-    }
-    const more = Object.keys(projects).filter((name) => !findSession(name)).length;
-    if (more) lines.push(`${more} more saved: remote(action="list")`);
     const focused = focusedProject();
+    const lines = [`Focus: ${focus === LOCAL_FOCUS ? `local (${localCwd})` : runtime.describe(focused ?? { name: focus, cwd: "?", connected: false }, projects)}`];
+    if (!runtime.projects.length) lines.push("No remote projects in this session.");
+    for (const rt of runtime.projects) {
+      const ports = runtime.forwardsOf(rt.name);
+      lines.push(`- ${runtime.describe(rt, projects)}: ${rt.connected ? "connected" : "disconnected"}${ports.length ? `; forwards: ${ports.join(", ")}` : ""}${projects[rt.name]?.guard ? `; guard: ${projects[rt.name]!.guard}` : ""}`);
+    }
+    const more = Object.keys(projects).filter((name) => !runtime.findSession(name)).length;
+    if (more) lines.push(`${more} more saved: remote(action="list")`);
     if (focused?.connected) {
-      const files = cachedInstructions(focused);
-      const memory = memorySnapshot(focused.name, projects[focused.name]?.ssh);
-      const fetchedAt = contextCache.get(contextKey(focused))?.fetchedAt;
+      const files = runtime.cachedInstructions(focused);
+      const memory = runtime.memorySnapshot(focused.name, projects[focused.name]?.ssh);
+      const fetchedAt = runtime.contextFetchedAt(focused);
       lines.push(
         `Project instructions (${focused.name}): ${files.length ? files.map((file) => instructionLabel(focused.name, file.path)).join(", ") : "none loaded"}${fetchedAt ? ` (fetched ${Math.round((Date.now() - fetchedAt) / 1000)}s ago)` : ""}${focused.contextError ? `; last refresh failed: ${focused.contextError}` : ""}`,
         `Project memory (${focused.name}): ${memory.error ? `invalid JSON (${memory.error})` : `${memory.entries.length} ${memory.entries.length === 1 ? "entry" : "entries"}`}; ${memory.path}`,
@@ -1008,110 +703,12 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     return lines.join("\n");
   };
 
-  // ---- git status: where is the work? ------------------------------------------------------------------
-  // One exec per connected project plus execFile for the local repositories, all in parallel and read-only.
-  // A failure is one `git: unavailable (...)` line for that entry; it never fails the status.
+  const statusReport = async (signal?: AbortSignal): Promise<string> =>
+    [statusText(), ...await runtime.gitStatusLines(signal)].join("\n");
 
-  const gitFailureReason = (error: unknown): string => {
-    const message = firstLine((error as Error)?.message ?? String(error));
-    return /timed out/i.test(message) ? `timed out after ${GIT_TIMEOUT_SECONDS} s` : message;
-  };
-
-  const remoteGit = async (rt: SessionProject, signal?: AbortSignal): Promise<GitResult> => {
-    const delimiter = newGitDelimiter();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      // execRemote has no timer until the channel opens; the deadline also covers a remote that never answers.
-      const output = await Promise.race([
-        withReconnect(rt, (client) => execRemote(client, buildGitScript(rt.cwd, delimiter), true, GIT_TIMEOUT_SECONDS), signal),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${GIT_TIMEOUT_SECONDS} s`)), (GIT_TIMEOUT_SECONDS + 2) * 1000); }),
-      ]);
-      return parseGitScriptOutput(output.toString("utf8"), delimiter);
-    } catch (error) {
-      if (signal?.aborted) throw abortedError();
-      return { ok: false, reason: gitFailureReason(error) };
-    } finally { clearTimeout(timer); }
-  };
-
-  /** The project's `local` link as an absolute path (`~` and relative paths allowed), if one is set. */
-  const linkedLocalPath = (link: string | undefined): string | undefined => {
-    const value = link?.trim();
-    if (!value) return undefined;
-    return resolve(localCwd, value === "~" || value.startsWith("~/") ? join(homedir(), value.slice(1)) : value);
-  };
-
-  const gitStatusLines = async (signal?: AbortSignal): Promise<string[]> => {
-    try {
-      const projects = catalog().projects;
-      const connected = session.filter((p) => p.connected);
-      const sessionRepo = resolve(localCwd);
-      const linkLabels = new Map<string, string>(); // linked local path -> entry label
-      const linkOf = new Map<string, string>();     // project -> entry label
-      for (const rt of connected) {
-        const path = linkedLocalPath(projects[rt.name]?.local);
-        if (!path || path === sessionRepo) continue;
-        if (!linkLabels.has(path)) linkLabels.set(path, `${LOCAL_LABEL}:${rt.name}`);
-        linkOf.set(rt.name, linkLabels.get(path)!);
-      }
-      const [local, linked, remote] = await Promise.all([
-        gatherLocalGit(localCwd),
-        Promise.all([...linkLabels.keys()].map((path) => gatherLocalGit(path))),
-        Promise.all(connected.map((rt) => remoteGit(rt, signal))),
-      ]);
-      if (signal?.aborted) throw abortedError();
-      const entries: GitEntry[] = [];
-      // Pi's own folder not being a repository is the common case and not worth a line; other failures are.
-      if (local.ok || local.reason !== "not a git repository") entries.push({ label: LOCAL_LABEL, result: local, repo: localCwd });
-      [...linkLabels].forEach(([path, label], index) => entries.push({ label, result: linked[index]!, repo: path }));
-      connected.forEach((rt, index) => entries.push({ label: rt.name, result: remote[index]!, ...(linkOf.has(rt.name) ? { link: linkOf.get(rt.name)! } : {}) }));
-      return formatGitBlock(entries, await compareGit(entries));
-    } catch (error) {
-      if (signal?.aborted) throw abortedError();
-      return [`Git: unavailable (${gitFailureReason(error)})`];
-    }
-  };
-
-  const statusReport = async (signal?: AbortSignal): Promise<string> => [statusText(), ...await gitStatusLines(signal)].join("\n");
-
-  // ---- copy between projects ---------------------------------------------------------------------------
-
-  /**
-   * Copies one regular file between `local` and/or connected projects (see src/transfer.ts). `guarded` applies the
-   * destination project's guard as for `write`; the user's own /remote copy is not guarded.
-   */
-  const runCopy = async (fromSpec: unknown, toSpec: unknown, overwrite: boolean, options: { signal?: AbortSignal; ctx?: any; guarded: boolean }): Promise<string> => {
-    const { signal } = options;
-    const from = parseCopyEndpoint(fromSpec, "from");
-    const to = parseCopyEndpoint(toSpec, "to");
-    const fromRt = resolveTarget(from.project);
-    const toRt = resolveTarget(to.project);
-    // A readonly destination is refused before anything is opened; a confirm guard asks once the copy is known to be valid.
-    if (options.guarded && toRt && guardVerdict(catalog().projects[toRt.name]?.guard, "copy") === "block") throw new Error(guardBlockedMessage(toRt.name, "copy"));
-    const fromLabel = `${from.project}:${from.path}`;
-    const toLabel = `${to.project}:${to.path}`;
-    const withSide = async <T>(rt: SessionProject | undefined, use: (side: FileSide, cwd: string) => Promise<T>): Promise<T> => {
-      if (!rt) return use(localSide(), localCwd);
-      const client = await withReconnect(rt, async (live) => live, signal);
-      return withSftp(client, (sftp) => use(remoteSide(rt.name, client, sftp), rt.cwd));
-    };
-    const bytes = await withSide(fromRt, (fromSide, fromCwd) => withSide(toRt, async (toSide, toCwd) => {
-      const fromPath = await resolveSidePath(fromSide, fromCwd, from.path);
-      const toPath = await resolveSidePath(toSide, toCwd, to.path);
-      return copyFile(
-        { side: fromSide, path: fromPath, label: fromLabel },
-        { side: toSide, path: toPath, label: toLabel },
-        {
-          overwrite, signal, formatSize,
-          beforeWrite: async (size) => {
-            if (options.guarded && toRt) await enforceGuard("copy", toRt, { from: fromLabel, to: toLabel, overwrite, size: formatSize(size) }, signal, options.ctx);
-          },
-        },
-      );
-    }));
-    return `Copied ${formatSize(bytes)} from ${fromLabel} to ${toLabel}.`;
-  };
-
-  const contextDetails = (rt: SessionProject) => ({ instructions: cachedInstructions(rt).map((file) => instructionLabel(rt.name, file.path)) });
+  const contextDetails = (rt: SessionProject) => ({
+    instructions: runtime.cachedInstructions(rt).map((file) => instructionLabel(rt.name, file.path)),
+  });
 
   // Every result built here ends with exactly one `Focus:` line; `extra` (project context) goes before it.
   const actionResult = (summary: string, details: Record<string, unknown> = {}, extra = "") => ({
@@ -1119,50 +716,37 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     details: { summary, focus, ...details },
   });
 
-  /** The project a name (or the focus) refers to; `requireSession` rejects projects that are not in this session. */
+  /** The project a name (or the focus) refers to; rejects projects that are not in this session. */
   const sessionTarget = (name: string | undefined, what: string): SessionProject => {
-    const target = name ? findSession(name) : focusedProject();
+    const target = name ? runtime.findSession(name) : focusedProject();
     if (target) return target;
     if (name) throw new Error(`Project "${name}" is not in this session; connect it first with remote(action="connect", name="${name}")`);
     throw new Error(`The focus is local; pass name to choose the project to ${what}`);
   };
 
-  const parsedForwardValues = (value: string | undefined, fallback: string[] | undefined): string[] => {
-    const values = value?.trim() ? value.trim().split(/[\s,]+/) : fallback ?? [];
-    values.forEach(parseForwardSpec);
-    return values;
-  };
-
   const runForward = async (rt: SessionProject, mappings: string | undefined, ctx: any): Promise<string> => {
-    requireConnected(rt);
-    const values = parsedForwardValues(mappings, catalog().projects[rt.name]?.forwards);
-    if (!values.length) throw new Error(`No port mappings given and project ${rt.name} has none saved; pass LOCAL_PORT:REMOTE_HOST:REMOTE_PORT or set forwards with edit`);
-    const started: string[] = [];
-    const failures: string[] = [];
-    for (const value of values) {
-      try { await startForward(rt, parseForwardSpec(value)); started.push(`127.0.0.1:${parseForwardSpec(value).localPort}`); }
-      catch (error) { failures.push(`${value} (${(error as Error).message})`); }
-    }
+    const message = await runtime.forward(rt, mappings);
     status(ctx);
-    if (!started.length) throw new Error(`Port forwarding failed for ${rt.name}: ${failures.join("; ")}`);
-    return `Forwarding for ${rt.name}: ${started.join(", ")}; tool routing is unchanged${failures.length ? `. Not started: ${failures.join("; ")}` : ""}`;
+    const [head, ...rest] = message.split(". Not started: ");
+    return rest.length
+      ? `${head}; tool routing is unchanged. Not started: ${rest.join(". Not started: ")}`
+      : `${head}; tool routing is unchanged`;
   };
 
   const memoryReport = (name: string, ssh?: string): { path: string; text: string; entries: unknown[] } => {
-    const path = ensureProjectMemory(MEMORY_DIR, name, ssh);
-    try {
-      const memory = loadProjectMemory(MEMORY_DIR, name);
-      return { path, text: `Memory for ${name}: ${path}\n${formatMemoryEntries(memory)}`, entries: memory?.entries ?? [] };
-    } catch (error) {
-      throw new Error(`Invalid project-memory JSON at ${path}: ${(error as Error).message}`);
-    }
+    const report = runtime.memoryReport(name, ssh);
+    const entries = report.entries?.entries ?? [];
+    const text = entries.length
+      ? entries.map((entry) => `- ${entry.id}: ${entry.content}`).join("\n")
+      : "(none)";
+    return { path: report.path, text: `Memory for ${name}: ${report.path}\n${text}`, entries };
   };
 
   /** Runs a command on a connected project and returns the formatted, bounded result. */
   const runExec = async (rt: SessionProject, command: string, options: { timeout?: number; cwd?: string; signal?: AbortSignal }) => {
     const timeoutSeconds = parseRemoteTimeout(options.timeout ?? DEFAULT_REMOTE_TIMEOUT_SECONDS);
     const limits = configuredOutputLimits(catalog());
-    return withReconnect(rt, (client) => execRemoteLimited(
+    return runtime.withReconnect(rt, (client) => execRemoteLimited(
       client, command, timeoutSeconds, limits.execMaxLines, limits.execMaxBytes, options.signal, options.cwd ?? rt.cwd,
     ), options.signal);
   };
@@ -1198,9 +782,9 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
         case "list":
           return { content: [{ type: "text", text: formatProjectList(view(projects.projects)) }], details: { focus, projects: Object.keys(projects.projects) } };
         case "status":
-          return { content: [{ type: "text", text: await statusReport(signal) }], details: { focus, projects: session.map(({ name, cwd, connected }) => ({ name, cwd, connected })) } };
+          return { content: [{ type: "text", text: await statusReport(signal) }], details: { focus, projects: runtime.projects.map(({ name, cwd, connected }) => ({ name, cwd, connected })) } };
         case "copy": {
-          const text = await runCopy(params.from, params.to, params.overwrite === true, { signal, ctx, guarded: true });
+          const text = await runtime.copy(params.from, params.to, params.overwrite === true, signal, { guarded: true });
           return { content: [{ type: "text", text }], details: { summary: text, from: params.from, to: params.to } };
         }
         case "add": {
@@ -1208,9 +792,13 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
           if (projects.projects[name]) throw new Error(`Project "${name}" already exists; use action "edit" to change it`);
           if (!params.ssh || !params.cwd) throw new Error("add requires name, ssh, and cwd");
           const project = applyProjectFields(undefined, { ssh: params.ssh, cwd: params.cwd, note: params.note, guard: params.guard, local: params.local, forwards: params.forwards });
+          const probe = await runtime.probeProject(name, project.ssh, project.cwd, signal, true, routeFor(ctx));
+          if (probe.kind === "missing-dir") throw new Error(probeMessage("add", name, probe, ""));
           projects.projects[name] = project;
           saveCatalog(CONFIG_FILE, projects);
-          return actionResult(`Saved remote project ${name} (${project.ssh}, ${project.cwd}). Not connected; connect with remote(action="connect", name="${name}").`);
+          if (probe.kind !== "ok") return actionResult(probeMessage("add", name, probe, ""));
+          const rt = await connectProject(name, ctx, { focus: params.focus, signal });
+          return actionResult(`Saved and connected${params.focus === false ? " (focus unchanged)" : ""}: ${runtime.describe(rt)}`, contextDetails(rt), runtime.switchContextText(rt));
         }
         case "edit": {
           const name = params.name ?? "";
@@ -1219,10 +807,17 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
           const fields: ProjectFields = { ssh: params.ssh, cwd: params.cwd, note: params.note, guard: params.guard, local: params.local, forwards: params.forwards };
           if (!Object.values(fields).some((value) => value !== undefined)) throw new Error("edit needs at least one of ssh, cwd, note, guard, local, forwards");
           const updated = applyProjectFields(existing, fields);
-          if (updated.ssh !== existing.ssh && findSession(name)?.connected) throw new Error(`Project ${name} is connected; disconnect it before changing ssh`);
+          if (updated.ssh !== existing.ssh && runtime.findSession(name)?.connected) throw new Error(`Project ${name} is connected; disconnect it before changing ssh`);
+          const summary = `Updated remote project ${name} (${updated.ssh}, ${updated.cwd}).`;
+          let probeNote: string | undefined;
+          if ((updated.ssh !== existing.ssh || updated.cwd !== existing.cwd) && !runtime.findSession(name)?.connected) {
+            const probe = await runtime.probeProject(name, updated.ssh, updated.cwd, signal, false, routeFor(ctx));
+            if (probe.kind === "missing-dir") throw new Error(probeMessage("edit", name, probe, summary));
+            if (probe.kind !== "ok") probeNote = probeMessage("edit", name, probe, summary);
+          }
           projects.projects[name] = updated;
           saveCatalog(CONFIG_FILE, projects);
-          return actionResult(`Updated remote project ${name} (${updated.ssh}, ${updated.cwd}).`);
+          return actionResult(probeNote ?? summary);
         }
         case "remove": {
           const name = params.name ?? "";
@@ -1232,14 +827,14 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
         }
         case "connect": {
           if (!params.name) throw new Error("connect requires name");
-          const rt = await connectProject(params.name, ctx, { focus: params.focus });
-          return actionResult(`Connected${params.focus === false ? " (focus unchanged)" : ""}: ${describe(rt)}`, contextDetails(rt), switchContextText(rt));
+          const rt = await connectProject(params.name, ctx, { focus: params.focus, signal });
+          return actionResult(`Connected${params.focus === false ? " (focus unchanged)" : ""}: ${runtime.describe(rt)}`, contextDetails(rt), runtime.switchContextText(rt));
         }
         case "focus": {
           if (!params.name) throw new Error('focus requires name (a session project or "local")');
           const rt = await focusProject(params.name, ctx);
           return rt
-            ? actionResult(`Tools now run on ${describe(rt)}.`, contextDetails(rt), switchContextText(rt))
+            ? actionResult(`Tools now run on ${runtime.describe(rt)}.`, contextDetails(rt), runtime.switchContextText(rt))
             : actionResult("Tools now run on this machine.");
         }
         case "disconnect": {
@@ -1256,10 +851,10 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
         }
         case "chdir": {
           if (!params.cwd) throw new Error("cwd is required for chdir");
-          const rt = requireConnected(sessionTarget(params.name, "change directory for"));
-          const before = cachedInstructions(rt);
+          const rt = runtime.requireConnected(sessionTarget(params.name, "change directory for"));
+          const before = runtime.cachedInstructions(rt);
           const resolved = await changeCwd(rt, params.cwd, ctx);
-          const after = cachedInstructions(rt);
+          const after = runtime.cachedInstructions(rt);
           let extra = "";
           if (rt.contextError) extra = `Project instructions for ${rt.name} could not be refreshed for ${resolved}: ${rt.contextError}`;
           else if (!sameInstructionPaths(before, after)) extra = after.length ? formatSwitchContext(rt.name, after, undefined) : `No project instructions found for ${resolved}.`;
@@ -1275,11 +870,11 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
         }
         case "forward": {
           const rt = sessionTarget(params.name, "forward ports for");
-          return { content: [{ type: "text", text: await runForward(rt, params.forwards, ctx) }], details: { project: rt.name, forwards: forwardsOf(rt.name) } };
+          return { content: [{ type: "text", text: await runForward(rt, params.forwards, ctx) }], details: { project: rt.name, forwards: runtime.forwardsOf(rt.name) } };
         }
         case "unforward": {
           const name = params.name ?? (focus !== LOCAL_FOCUS ? focus : undefined);
-          await stopForwards(name);
+          await runtime.stopForwards(name);
           persistSessionState();
           return { content: [{ type: "text", text: name ? `Closed port forwards for ${name}.` : "Closed all extension-managed port forwards." }], details: { project: name } };
         }
@@ -1295,7 +890,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
 
   const projectCompletionItems = (): AutocompleteItem[] =>
     Object.entries(catalog().projects).map(([name, project]) => {
-      const rt = findSession(name);
+      const rt = runtime.findSession(name);
       const state = name === focus ? "focus" : rt ? (rt.connected ? "connected" : "disconnected") : "saved";
       return { value: name, label: name, description: `${state}: ${project.ssh}, ${project.cwd}` };
     });
@@ -1321,7 +916,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
             return info(await statusReport());
           case "copy": {
             const { from, to, overwrite } = parseCopyArgs(shellWords(rest));
-            const message = await runCopy(from, to, overwrite, { guarded: false });
+            const message = await runtime.copy(from, to, overwrite, undefined, { guarded: false });
             announce(`User copied ${from} to ${to}`);
             return info(message);
           }
@@ -1330,9 +925,13 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
             validateProjectName(name);
             const projects = catalog();
             if (projects.projects[name]) throw new Error(`Project "${name}" already exists; use /remote edit ${name} key=value...`);
-            projects.projects[name] = applyProjectFields(undefined, fields);
+            const project = applyProjectFields(undefined, fields);
+            const probe = await runtime.probeProject(name, project.ssh, project.cwd, undefined, false, routeFor(ctx));
+            if (probe.kind === "missing-dir") throw new Error(probeMessage("add", name, probe, ""));
+            projects.projects[name] = project;
             saveCatalog(CONFIG_FILE, projects);
-            return info(`Saved remote project ${name} (${projects.projects[name]!.ssh}, ${projects.projects[name]!.cwd}). Connect with /remote connect ${name}`);
+            if (probe.kind !== "ok") return ctx.ui.notify(probeMessage("add", name, probe, ""), "warning");
+            return info(`Saved remote project ${name} (${project.ssh}, ${project.cwd}). Connect with /remote connect ${name}`);
           }
           case "edit": {
             const { name, fields } = parseEditArgs(rest);
@@ -1340,12 +939,19 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
             const existing = projects.projects[name];
             if (!existing) throw new Error(unknownProjectMessage(projects, name));
             const updated = applyProjectFields(existing, fields);
-            if (updated.ssh !== existing.ssh && findSession(name)?.connected) throw new Error(`Project ${name} is connected; disconnect it before changing ssh`);
+            if (updated.ssh !== existing.ssh && runtime.findSession(name)?.connected) throw new Error(`Project ${name} is connected; disconnect it before changing ssh`);
+            const summary = `Updated remote project ${name} (${updated.ssh}, ${updated.cwd}${updated.note ? `; ${updated.note}` : ""})`;
+            let probeNote: string | undefined;
+            if ((updated.ssh !== existing.ssh || updated.cwd !== existing.cwd) && !runtime.findSession(name)?.connected) {
+              const probe = await runtime.probeProject(name, updated.ssh, updated.cwd, undefined, false, routeFor(ctx));
+              if (probe.kind === "missing-dir") throw new Error(probeMessage("edit", name, probe, summary));
+              if (probe.kind !== "ok") probeNote = probeMessage("edit", name, probe, summary);
+            }
             projects.projects[name] = updated;
             saveCatalog(CONFIG_FILE, projects);
             status(ctx);
             announce(`User edited project ${name} (${updated.ssh}, ${updated.cwd})`);
-            return info(`Updated remote project ${name} (${updated.ssh}, ${updated.cwd}${updated.note ? `; ${updated.note}` : ""})`);
+            return probeNote ? ctx.ui.notify(probeNote, "warning") : info(summary);
           }
           case "remove": {
             if (!rest) throw new Error("Usage: /remote remove NAME");
@@ -1356,17 +962,17 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
           case "connect": {
             if (!rest) throw new Error("Usage: /remote connect NAME");
             const rt = await connectProject(rest, ctx);
-            announce(`User connected ${describe(rt)}`);
+            announce(`User connected ${runtime.describe(rt)}`);
             const notice = contextNotice(rt);
             return ctx.ui.notify(notice.text, notice.level);
           }
           case "focus": {
             if (!rest) throw new Error("Usage: /remote focus NAME|local");
             const rt = await focusProject(rest, ctx);
-            announce(`User switched focus to ${rt ? describe(rt) : LOCAL_FOCUS}`);
+            announce(`User switched focus to ${rt ? runtime.describe(rt) : LOCAL_FOCUS}`);
             if (!rt) return info("Focus: local");
             const notice = contextNotice(rt);
-            return ctx.ui.notify(`Focus: ${describe(rt)}. ${notice.text}`, notice.level);
+            return ctx.ui.notify(`Focus: ${runtime.describe(rt)}. ${notice.text}`, notice.level);
           }
           case "disconnect": {
             const name = rest || (focus !== LOCAL_FOCUS ? focus : "");
@@ -1388,7 +994,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
             return info(memoryReport(name, projects.projects[name]!.ssh).text);
           }
           case "cd": {
-            const rt = requireConnected(sessionTarget(undefined, "change directory for"));
+            const rt = runtime.requireConnected(sessionTarget(undefined, "change directory for"));
             const resolved = await changeCwd(rt, rest || HOME_CWD, ctx);
             announce(`User changed ${rt.name} directory to ${resolved}`);
             return info(`${rt.name} path: ${resolved}`);
@@ -1409,7 +1015,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
             }
             if (!execInput) throw new Error("Usage: /remote exec [--on NAME] [--timeout S] [--lines N] COMMAND");
             if (!onName && focus === LOCAL_FOCUS) throw new Error("The focus is local; use /remote exec --on NAME COMMAND");
-            const rt = requireConnected(sessionTarget(onName, "run the command on"));
+            const rt = runtime.requireConnected(sessionTarget(onName, "run the command on"));
             const formatted = await runExec(rt, execInput, { timeout: timeoutSeconds });
             const omitted = formatted.truncation.totalLines > displayLines
               ? `\n\n[Showing last ${Math.min(displayLines, formatted.truncation.totalLines)} of ${formatted.truncation.totalLines} lines]`
@@ -1418,11 +1024,11 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
             return info(`${previewRemoteOutput(formatted.content, displayLines)}${omitted}${fullOutput}`);
           }
           case "forward": {
-            const rt = requireConnected(sessionTarget(undefined, "forward ports for"));
+            const rt = runtime.requireConnected(sessionTarget(undefined, "forward ports for"));
             return info(await runForward(rt, rest, ctx));
           }
           case "unforward": {
-            await stopForwards(focus !== LOCAL_FOCUS ? focus : undefined);
+            await runtime.stopForwards(focus !== LOCAL_FOCUS ? focus : undefined);
             return info(focus !== LOCAL_FOCUS ? `Closed port forwards for ${focus}` : "Closed all extension-managed port forwards");
           }
           case "ssh": {
@@ -1437,7 +1043,7 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
               saveCatalog(CONFIG_FILE, projects);
             }
             const rt = await connectProject(name, ctx);
-            announce(`User connected ${describe(rt)}`);
+            announce(`User connected ${runtime.describe(rt)}`);
             const notice = contextNotice(rt);
             return ctx.ui.notify(notice.text, notice.level);
           }
@@ -1503,13 +1109,13 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     const target: SessionState | undefined = saved ?? (cached ? {
       version: 2, focus: cached.focus, projects: cached.projects.map(({ name, cwd, connected }) => ({ name, cwd, connected })),
     } : undefined);
-    session.length = 0;
+    runtime.projects.length = 0;
     focus = LOCAL_FOCUS;
     if (!target) return status(ctx);
     const saveable = catalog().projects;
     const dropped: string[] = [];
     for (const project of target.projects) {
-      if (saveable[project.name]) session.push({ name: project.name, cwd: project.cwd, connected: false });
+      if (saveable[project.name]) runtime.projects.push({ name: project.name, cwd: project.cwd, connected: false });
       else dropped.push(project.name);
     }
     if (dropped.length) ctx.ui.notify(`Remote project(s) no longer saved, dropped from this session: ${dropped.join(", ")}`, "warning");
@@ -1518,16 +1124,16 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
 
     restoringSessionState = true;
     try {
-      for (const project of target.projects.filter((p) => p.connected && findSession(p.name))) {
+      for (const project of target.projects.filter((p) => p.connected && runtime.findSession(p.name))) {
         try {
           const rt = await connectProject(project.name, ctx, { focus: false });
           const forwardValues = cached?.projects.find((p) => p.name === project.name)?.forwards ?? [];
-          if (forwardValues.length) await startForwards(rt, forwardValues, ctx);
+          if (forwardValues.length) await runtime.startForwards(rt, forwardValues);
         } catch (error) {
           ctx.ui.notify(`SSH remote session restore failed for ${project.name}: ${firstLine((error as Error).message)}`, "error");
         }
       }
-      if (target.focus !== LOCAL_FOCUS && findSession(target.focus)?.connected) focus = target.focus;
+      if (target.focus !== LOCAL_FOCUS && runtime.findSession(target.focus)?.connected) focus = target.focus;
     } finally {
       restoringSessionState = false;
     }
@@ -1541,27 +1147,25 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     pendingNotes.length = 0;
     ranOn.clear();
     const preserve = event.reason === "reload" || event.reason === "new" || event.reason === "fork";
-    if (preserve && session.length) {
+    if (preserve && runtime.projects.length) {
       credentialCache.projectsResume = {
         focus,
-        projects: session.map(({ name, cwd, connected }) => ({ name, cwd, connected, forwards: forwardsOf(name) })),
+        projects: runtime.projects.map(({ name, cwd, connected }) => ({ name, cwd, connected, forwards: runtime.forwardsOf(name) })),
       };
     } else {
       credentialCache.projectsResume = undefined;
     }
-    await stopForwards();
-    for (const project of session) project.connected = false;
-    contextCache.clear();
-    contextAttempts.clear();
-    pool.closeAll();
+    await runtime.reset();
+    await runtime.shutdown();
   });
   pi.on("user_bash", async (event, ctx) => {
+    currentCtx = ctx;
     if (focus === LOCAL_FOCUS) return undefined;
     const rt = focusedProject();
     const failure = (message: string) => ({ result: { output: message, exitCode: 1, cancelled: false, truncated: false } });
     try {
       if (!rt) throw new Error(`Remote project ${focus} is not connected; reconnect with remote(action="connect", name="${focus}") or switch focus to local`);
-      requireConnected(rt);
+      runtime.requireConnected(rt);
     } catch (error) { return failure((error as Error).message); }
     const cdTarget = standaloneCdTarget(event.command);
     if (cdTarget === undefined) return { operations: userBashOps(rt) };
@@ -1582,9 +1186,9 @@ export default function sshRemoteExtension(pi: ExtensionAPI) {
     const focused = focusedProject()?.connected ? focusedProject() : undefined;
     let instructions: InstructionFile[] = [];
     if (focused) {
-      try { sections.ssh_remote_project_memory = projectMemorySection(focused.name, memorySnapshot(focused.name, projects[focused.name]?.ssh)); }
+      try { sections.ssh_remote_project_memory = projectMemorySection(focused.name, runtime.memorySnapshot(focused.name, projects[focused.name]?.ssh)); }
       catch { /* the prompt goes ahead without the memory section */ }
-      try { instructions = await ensureFreshContext(focused); }
+      try { instructions = await runtime.ensureFreshContext(focused); }
       catch { /* keep going without instruction files */ }
     }
     const options = host.systemPromptOptions;

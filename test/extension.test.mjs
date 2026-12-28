@@ -31,6 +31,9 @@ test("the extension registers the remote tool and command, the routed built-in t
   assert.deepEqual([...extension.tools.keys()].sort(), ["bash", "edit", "find", "grep", "ls", "read", "remote", "write"]);
   assert.deepEqual([...extension.commands.keys()], ["remote"]);
   assert.deepEqual([...extension.handlers.keys()].sort(), ["before_agent_start", "session_shutdown", "session_start", "turn_start", "user_bash"]);
+  const bashTool = extension.tools.get("bash");
+  assert.ok(bashTool.definition.parameters.properties.stdin_file, "bash tool must expose optional stdin_file parameter");
+  assert.equal(bashTool.definition.parameters.required?.includes("stdin_file") ?? false, false);
 });
 
 test("the pi-only modules load and use the shared core through its exports", async () => {
@@ -40,4 +43,16 @@ test("the pi-only modules load and use the shared core through its exports", asy
   assert.equal(typeof prompt.remotePrompt, "function");
   assert.equal(typeof (await import("ssh-remote-core/catalog")).loadCatalog, "function");
   assert.equal(typeof (await import("ssh-remote-core/ssh/openssh")).createOpenSsh, "function");
+  const coreSessionEsm = await import("ssh-remote-core/session");
+  assert.equal(typeof coreSessionEsm.createSessionRuntime, "function");
+  const coreSessionJiti = await jiti.import("ssh-remote-core/session");
+  assert.equal(typeof coreSessionJiti.createSessionRuntime, "function");
+  const coreOpsEsm = await import("ssh-remote-core/operations");
+  assert.equal(typeof coreOpsEsm.remoteRead, "function");
+  assert.equal(typeof coreOpsEsm.remoteGrep, "function");
+  assert.equal(typeof coreOpsEsm.remoteBash, "function");
+  const coreOpsJiti = await jiti.import("ssh-remote-core/operations");
+  assert.equal(typeof coreOpsJiti.remoteRead, "function");
+  const { SHARED_CONTEXT_GROUPS } = await import("ssh-remote-core/context");
+  assert.ok(SHARED_CONTEXT_GROUPS.flat().includes("GEMINI.md"), "SHARED_CONTEXT_GROUPS must include GEMINI.md");
 });

@@ -129,7 +129,7 @@ gpu-box:/srv/train  ● befaq-prod  ○ staging
 
 Pi 只会从本地目录树加载 `AGENTS.md` 和 `CLAUDE.md`，远程项目自己的说明原本无法到达模型。当焦点是已连接的远程项目时，本扩展会从远端读取这些文件，并与本地文件一起加入系统提示：
 
-- **查找规则**与 Pi 本地规则一致：从项目当前目录向上直到 `/`，每个目录取 `AGENTS.override.md`、`AGENTS.md`、`AGENTS.MD`、`CLAUDE.md`、`CLAUDE.MD` 中第一个存在的普通文件（同一目录同时有 `AGENTS.md` 和 `CLAUDE.md` 时只取 `AGENTS.md`），外层目录在前。Pi 的 git worktree 去重规则不做处理。
+- **查找规则**使用跨宿主共享分组：从项目当前目录向上直到 `/`，每个目录在 `AGENTS.override.md` / `AGENTS.md` / `AGENTS.MD`、`CLAUDE.md` / `CLAUDE.MD`、`GEMINI.md` / `GEMINI.MD` 三组中各取第一个存在的普通文件，外层目录在前（同一目录内保持分组顺序，`AGENTS.override.md` 只覆盖 `AGENTS` 组）。Pi 的 git worktree 去重规则不做处理。
 - **大小限制**：每个文件 32 KB，总计 64 KB（优先保留离当前目录最近的文件）。被截断的文件末尾会附上 `[truncated: N of M bytes; read the file for the rest]`。UTF-8 BOM 会被去掉。
 - **标签**：远程文件以 `ssh://<项目名>/<远端绝对路径>` 标注，模型可以与本地文件区分。
 - **刷新**：连接、聚焦项目、切换目录（`/remote cd`、`chdir`）以及自动重连成功后，会通过一次往返重新读取。每次 Agent 运行前，超过 5 分钟的副本会被刷新，最多等待 5 秒；远端无响应时继续使用旧副本。
@@ -242,8 +242,8 @@ Pi 只会从本地目录树加载 `AGENTS.md` 和 `CLAUDE.md`，远程项目自�
 | 命令 | 作用 |
 |---|---|
 | `/remote` / `/remote list` | 以可复制的文本列出已保存项目（名称、ssh、目录、状态、备注）和当前焦点 |
-| `/remote add NAME SSH CWD [备注...]` | 保存项目；SSH 可用带引号的完整命令或裸目标 |
-| `/remote edit NAME key=value...` | 修改 `ssh`、`cwd`、`note`、`guard`、`local`、`forwards`；`key=` 清除可选字段。值会持续到下一个 `key=`，所以 `note=Staging server` 不需要引号 |
+| `/remote add NAME SSH CWD [备注...]` | 保存项目（会探测登录与目录，目录不存在时拒绝保存）；SSH 可用带引号的完整命令或裸目标 |
+| `/remote edit NAME key=value...` | 修改 `ssh`、`cwd`、`note`、`guard`、`local`、`forwards`（未连接且改动 `ssh`/`cwd` 时会探测，目录不存在时拒绝保存）；`key=` 清除可选字段。值会持续到下一个 `key=`，所以 `note=Staging server` 不需要引号 |
 | `/remote remove NAME` | 删除已保存项目（保留其记忆文件） |
 | `/remote connect NAME` | 连接项目（精确名称）并聚焦（Agent 的 `connect` 还支持 `focus=false`） |
 | `/remote focus NAME\|local` | 把工具切到某个会话项目或回到本地；未连接的会话项目会被重新连接 |
@@ -267,7 +267,7 @@ Pi 只会从本地目录树加载 `AGENTS.md` 和 `CLAUDE.md`，远程项目自�
 
 ### `remote` 工具
 
-Agent 使用一个工具，包含这些 action：`list`、`add`、`edit`、`remove`、`connect`、`disconnect`、`focus`、`status`、`chdir`、`memory`、`forward`、`unforward`、`forget`、`copy`。`connect` 需要精确的项目名称（名称不存在时会返回几个相近的已保存项目），并支持 `focus=false`：只连接、不改变焦点。命令通过 `bash` 执行（用其 `target` 指定其他项目）；原来的 `exec` action 已移除。`remove` 只用于用户明确提出的请求。密码和密钥 passphrase 绝不会作为参数接收。
+Agent 使用一个工具，包含这些 action：`list`、`add`、`edit`、`remove`、`connect`、`disconnect`、`focus`、`status`、`chdir`、`memory`、`forward`、`unforward`、`forget`、`copy`。`add` 会探测登录与目录（目录不存在时拒绝保存），保存后在可连通时自动连接（尊重 `focus=false`）；`edit` 在项目未连接且修改 `ssh` 或 `cwd` 时会探测并拒绝不存在的目录。`connect` 需要精确的项目名称（名称不存在时会返回几个相近的已保存项目），并支持 `focus=false`：只连接、不改变焦点。命令通过 `bash` 执行（可用 `target` 指定其他项目，或用可选 `stdin_file` 将本地文件流式传入远端命令的 stdin）；原来的 `exec` action 已移除。`remove` 只用于用户明确提出的请求。密码和密钥 passphrase 绝不会作为参数接收。
 
 ### 工作在哪里？Git 状态与复制
 
@@ -384,13 +384,11 @@ Host work
 使用 `/remote ssh work` 即可连接。未配置 `IdentityFile` 时，OpenSSH 会像在终端里运行 `ssh -J ...` 一样尝试默认私钥和 agent。
 
 
-## Claude Code
+## 姐妹宿主与共享核心
 
-Claude Code 插件在单独的仓库：https://github.com/arbitropy/cc-ssh-remote 。它与本扩展共用项目目录、项目记忆和共享登录。
+Claude Code 插件在 https://github.com/arbitropy/cc-ssh-remote ，Antigravity/MCP 宿主在 https://github.com/arbitropy/agy-ssh-remote 。它们与本扩展共用项目目录、项目记忆和共享登录。
 
-## 共享核心
-
-与 pi 无关的代码（OpenSSH 传输与共享登录、项目目录、守卫、远程执行、搜索、复制和 git 状态、项目记忆与指令文件）是软件包 [ssh-remote-core](https://github.com/arbitropy/ssh-remote-core)，本扩展和 Claude Code 插件都使用它。
+与 Pi 无关的代码（OpenSSH 传输与共享登录、项目目录、会话运行时、远程文件与命令操作、守卫、搜索、复制、git 状态、项目记忆、指令文件与共享路径）在软件包 [ssh-remote-core](https://github.com/arbitropy/ssh-remote-core) 中。
 
 ## 版本发布
 
